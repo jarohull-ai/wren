@@ -1,0 +1,5 @@
+# Minimal developer dependencies to run the Wren pytest suite.
+# GUI tests also require system Tk/Tkinter (e.g. `tk` on Arch, `python3-tk` on Debian/Ubuntu).
+pytest>=8.0
+pillow>=10.0
+numpy>=1.26
