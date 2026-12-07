@@ -28,7 +28,8 @@ DOC3_MOVED = ("Acme Supplies moved its office to Texas.")
 
 
 def _md5(path):
-    return hashlib.md5(Path(path).read_bytes()).hexdigest()
+    p = Path(path)
+    return hashlib.md5(p.read_bytes()).hexdigest() if p.exists() else None
 
 
 def _graph(tmp_path):
