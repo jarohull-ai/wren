@@ -26,6 +26,7 @@ Two rules live here.
    loses no coverage: building the GUI in a test loads nothing.
 """
 
+import os
 import sys
 
 import pytest
@@ -61,3 +62,13 @@ def _no_real_startup_model_load_in_tests(monkeypatch):
     monkeypatch.setattr(
         appmod.WrenGui, "_startup_load_models",
         lambda self: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_embedder_server_in_tests(monkeypatch):
+    # Prevent unit tests that go through do_channel.decide() from
+    # spawning a real llama-server embedder process and waiting up to
+    # 120s for /health before falling back to keyword search.
+    # Opt back in for live embedder tests with WREN_DISABLE_EMBEDDER=0.
+    if "WREN_DISABLE_EMBEDDER" not in os.environ:
+        monkeypatch.setenv("WREN_DISABLE_EMBEDDER", "1")
