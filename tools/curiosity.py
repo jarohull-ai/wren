@@ -153,6 +153,11 @@ def _clean_spark(spark):
     return text
 
 
+# Backwards-compatible alias kept for callers (e.g. tools/interests.py)
+# that still reference the pre-V40.7 helper name.
+_clean_question = _clean_spark
+
+
 def _is_genuine(context):
     """True only when the context carries a real spark.
 
