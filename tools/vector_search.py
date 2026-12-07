@@ -618,6 +618,11 @@ def load_embedder(models_dir: str | Path | None = None,
     """Find the model file and return an unstarted embedder.
     Raises EmbedderError with a plain message when there is no
     file — the caller reports it and searches by keywords."""
+    if os.environ.get("WREN_DISABLE_EMBEDDER", "").strip().lower() in (
+            "1", "true", "yes"):
+        raise EmbedderError(
+            "Embedder disabled via WREN_DISABLE_EMBEDDER. "
+            "Searching by keywords only.")
     path = find_embedder_file(models_dir)
     if path is None:
         raise EmbedderError(
