@@ -10,6 +10,7 @@ covered by the suites for those modules.
 
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent.parent
@@ -31,7 +32,8 @@ class VenvPipTest(unittest.TestCase):
         # On this Linux box, with no explicit py and a system
         # interpreter (not in a .venv), the default is the
         # relative Linux venv path — never bare "pip install".
-        cmd = venv_pip.venv_pip_command("duckdb")
+        with mock.patch.object(sys, "executable", "/usr/bin/python3"):
+            cmd = venv_pip.venv_pip_command("duckdb")
         self.assertTrue(cmd.startswith(".venv/bin/python -m pip install "))
         self.assertIn("duckdb", cmd)
 
