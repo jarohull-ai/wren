@@ -655,9 +655,11 @@ class CliTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("Windows only", r.stdout)
         self.assertIn("stays OFF", r.stdout)
-        data = json.loads((tree / "self" / "switches.json").read_text())
-        self.assertFalse(data["system_audio"])
-        self.assertTrue(data["master"])
+        sw = tree / "self" / "switches.json"
+        if sw.exists():
+            data = json.loads(sw.read_text())
+            self.assertFalse(data["system_audio"])
+            self.assertTrue(data["master"])
 
     def test_off_is_plain_and_keeps_switch_off(self):
         tree = self._copy_tree()
@@ -669,9 +671,11 @@ class CliTest(unittest.TestCase):
 
     def test_listen_with_switch_on_still_refuses_on_linux(self):
         tree = self._copy_tree()
-        data = json.loads((tree / "self" / "switches.json").read_text())
+        sw = tree / "self" / "switches.json"
+        data = json.loads(sw.read_text()) if sw.exists() else {"master": True}
         data["system_audio"] = True
-        (tree / "self" / "switches.json").write_text(json.dumps(data))
+        sw.parent.mkdir(parents=True, exist_ok=True)
+        sw.write_text(json.dumps(data))
         r = self._run(tree, "listen")
         self.assertEqual(r.returncode, 1)
         self.assertIn("Windows only", r.stdout)

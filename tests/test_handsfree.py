@@ -778,14 +778,15 @@ class CliTestCase(unittest.TestCase):
     def test_handsfree_refuses_plainly_when_voice_off(self):
         """The shipped switches have Voice OFF, so the gate fires
         before anything is persisted or any mic opens."""
-        before = Path(SOURCE / "self" / "switches.json").read_text()
+        sw_path = Path(SOURCE / "self" / "switches.json")
+        before = sw_path.read_text() if sw_path.exists() else None
         proc = subprocess.run(
             [sys.executable, "main.py", "voice", "handsfree",
              "--mode", "7s"],
             cwd=str(SOURCE), capture_output=True, text=True)
         self.assertEqual(proc.returncode, 1)
         self.assertIn("Voice is OFF", proc.stdout)
-        after = Path(SOURCE / "self" / "switches.json").read_text()
+        after = sw_path.read_text() if sw_path.exists() else None
         self.assertEqual(before, after)
 
 
