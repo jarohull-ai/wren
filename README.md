@@ -173,6 +173,26 @@ Wren is **still in development**. It does not always work. That is the point of 
 - `SWITCHES_AND_FEATURES.md` — every switch and what it allows
 - `DESIGN.md`, `BOUNDARIES.md` — how Wren is designed, and what it will not do
 
+## Running the tests
+
+From a fresh clone, create a virtual environment and install the dev dependencies:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/pytest -q
+```
+
+On Windows PowerShell:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\pip install -r requirements-dev.txt
+.venv\Scripts\pytest -q
+```
+
+**Note on GUI tests:** the GUI test files import `tkinter`. On Linux, install your distro's Tk package if it is not bundled with Python (for example `sudo apt install python3-tk` on Debian/Ubuntu or `sudo pacman -S tk` on Arch).
+
 **Version:** V40.8 (December 2026). Every version update replaces the old content here, so this repo always holds the newest version with all fixes.
 
 ---
