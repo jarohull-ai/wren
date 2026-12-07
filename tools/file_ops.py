@@ -208,7 +208,7 @@ def _find_file(name, base=None):
             try:
                 if not root.is_dir():
                     continue
-                for cand in root.rglob("*"):
+                for cand in sorted(root.rglob("*")):
                     if not cand.is_file():
                         continue
                     if cand.name == name:
@@ -257,7 +257,7 @@ def _find_folder(name, base=None):
             try:
                 if not root.is_dir():
                     continue
-                for cand in root.rglob("*"):
+                for cand in sorted(root.rglob("*")):
                     if cand.is_dir() and cand.name == name \
                             and cand not in found:
                         found.append(cand)
