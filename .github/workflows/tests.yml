@@ -1,0 +1,40 @@
+name: Linux Unit Tests
+
+on:
+  push:
+    branches: [main, "fork/*", "fix/*", "docs/*", "ci/*"]
+  pull_request:
+
+jobs:
+  pytest-linux:
+    runs-on: ubuntu-latest
+    env:
+      WREN_DISABLE_EMBEDDER: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dev dependencies
+        run: |
+          python -m venv .venv
+          if [ -f requirements-dev.txt ]; then
+            .venv/bin/pip install -r requirements-dev.txt
+          else
+            .venv/bin/pip install "pytest>=8.0" "pillow>=10.0" "numpy>=1.26"
+          fi
+
+      - name: Run verified offline Linux test subset
+        run: |
+          .venv/bin/pytest -q \
+            tests/test_adaptation.py \
+            tests/test_agenda.py \
+            tests/test_caring.py \
+            tests/test_interests.py \
+            tests/test_venv_pip.py \
+            tests/test_always_listening.py \
+            tests/test_doc_graph.py \
+            tests/test_handsfree.py \
+            tests/test_system_audio.py
