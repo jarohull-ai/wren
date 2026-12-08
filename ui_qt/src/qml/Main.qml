@@ -26,7 +26,17 @@ ApplicationWindow {
     property color accent: feed.accent
     property real tileHeight: 212
 
-    Connections { target: feed; function onChanged() { win.revision++ } }
+    Connections {
+        target: feed
+        function onChanged() { win.revision++ }
+        function onReplyReceived(reply) {
+            chatSending = false
+            chatLog.append({ who: "Wren", text: reply })
+            chatList.positionViewAtEnd()
+        }
+    }
+    property bool chatSending: false
+    ListModel { id: chatLog }
     Timer {
         interval: 1000; running: true; repeat: true; triggeredOnStart: true
         onTriggered: win.clockText = new Date().toLocaleTimeString(Qt.locale(), "HH:mm:ss")
@@ -94,14 +104,16 @@ ApplicationWindow {
                     text: win.clockText; color: "#9bb8c2"; font.family: "monospace"
                     font.pixelSize: 15; visible: win.width > 850
                 }
-                ToolButton { text: feed.paused ? qsTr("Resume") : qsTr("Pause"); onClicked: feed.paused = !feed.paused }
-                Button {
-                    text: win.editing ? qsTr("Done") : qsTr("Edit layout")
-                    highlighted: win.editing; onClicked: win.editing = !win.editing
+                ComboBox {
+                    id: modelPicker
+                    Layout.preferredWidth: 230
+                    model: feed.availableModels
+                    currentIndex: Math.max(0, feed.availableModels.indexOf(feed.activeModel))
+                    onActivated: feed.setModel(currentText)
                 }
                 ToolButton {
                     text: "\u2699"; font.pixelSize: 22; onClicked: settingsDrawer.open()
-                    ToolTip.text: qsTr("Appearance and tiles"); ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Appearance and settings"); ToolTip.visible: hovered
                 }
             }
 
@@ -132,36 +144,89 @@ ApplicationWindow {
                 }
             }
 
-            ScrollView {
-                id: scroll
-                Layout.fillWidth: true; Layout.fillHeight: true; clip: true
-                contentWidth: availableWidth
-                GridLayout {
-                    width: scroll.availableWidth
-                    columns: win.width >= 1040 ? 3 : 2
-                    columnSpacing: 16; rowSpacing: 16
-                    Repeater {
-                        model: feed.order
-                        TelemetryTile {
-                            required property string modelData
-                            required property int index
-                            Layout.fillWidth: true
-                            Layout.preferredWidth: 300
-                            // Tiles shrink with the window instead of clipping, so
-                            // the strip below stays visible down to 540 px height.
-                            Layout.preferredHeight: Math.max(184, (scroll.availableHeight - 16) / 2)
-                            metric: { win.revision; return feed.card(modelData) }
-                            scaleMax: { win.revision; return feed.ceiling(modelData) }
-                            accent: win.accent; glass: feed.glass
-                            editing: win.editing; serial: index
-                            onRemoveRequested: feed.toggle(modelData)
-                            onMoveRequested: function (direction) { feed.move(modelData, direction) }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                radius: 16
+                color: Qt.rgba(.03, .06, .09, Math.min(0.88, feed.glass))
+                border.color: "#25414a"
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 16
+                    spacing: 12
+
+                    ListView {
+                        id: chatList
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        spacing: 10
+                        model: chatLog
+                        delegate: Rectangle {
+                            required property string who
+                            required property string text
+                            width: chatList.width
+                            implicitHeight: msgCol.implicitHeight + 20
+                            radius: 12
+                            color: who === "Wren" ? Qt.rgba(.06, .14, .18, .75) : Qt.rgba(.10, .14, .22, .65)
+                            border.color: who === "Wren" ? "#285a50" : "#31444d"
+                            ColumnLayout {
+                                id: msgCol
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                spacing: 4
+                                Text {
+                                    text: who
+                                    color: who === "Wren" ? win.accent : "#9bb8c2"
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    text: parent.parent.text
+                                    color: "#e9f4f8"
+                                    font.pixelSize: 14
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+                            }
+                        }
+                        Text {
+                            anchors.centerIn: parent
+                            visible: chatLog.count === 0
+                            text: qsTr("Napisz do Wren...")
+                            color: "#678893"
+                            font.pixelSize: 18
                         }
                     }
-                    Text {
-                        visible: feed.order.length === 0
-                        text: qsTr("Add tiles in settings \u2699")
-                        color: "#aec7d1"; font.pixelSize: 20; Layout.topMargin: 40
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        TextField {
+                            id: chatInput
+                            Layout.fillWidth: true
+                            placeholderText: chatSending ? qsTr("Wren myśli...") : qsTr("Wpisz wiadomość...")
+                            enabled: !chatSending
+                            color: "#eff9ff"
+                            font.pixelSize: 14
+                            onAccepted: sendBtn.clicked()
+                        }
+                        Button {
+                            id: sendBtn
+                            text: chatSending ? "..." : qsTr("Wyślij")
+                            highlighted: true
+                            enabled: !chatSending && chatInput.text.trim().length > 0
+                            onClicked: {
+                                var t = chatInput.text.trim()
+                                if (!t.length) return
+                                chatLog.append({ who: "Ty", text: t })
+                                chatList.positionViewAtEnd()
+                                chatInput.text = ""
+                                chatSending = true
+                                feed.sendChat(t)
+                            }
+                        }
                     }
                 }
             }
