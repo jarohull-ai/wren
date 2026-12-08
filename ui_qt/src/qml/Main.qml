@@ -128,7 +128,7 @@ ApplicationWindow {
                 RowLayout {
                     Layout.leftMargin: 18; spacing: 6
                     Repeater {
-                        model: [qsTr("Chat"), qsTr("Models & Voice"), qsTr("Switches"), qsTr("Memory")]
+                        model: [qsTr("Chat"), qsTr("Models & Voice"), qsTr("Switches"), qsTr("Memory"), qsTr("Tasks")]
                         Button {
                             required property string modelData
                             required property int index
@@ -568,6 +568,92 @@ ApplicationWindow {
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 4: TASKS (self/tasks.md via native tools/tasks.py)
+                    ColumnLayout {
+                        spacing: 10
+                        Text { text: qsTr("Wren Tasks (self/tasks.md)"); color: win.accent; font.pixelSize: 14; font.weight: Font.DemiBold }
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 8
+                            TextField {
+                                id: taskNew
+                                Layout.fillWidth: true
+                                selectByMouse: true
+                                placeholderText: qsTr("Add a new task...")
+                                color: "#eff9ff"; font.pixelSize: 13
+                                onAccepted: addTaskBtn.clicked()
+                            }
+                            Button {
+                                id: addTaskBtn
+                                text: qsTr("+ Add")
+                                highlighted: true
+                                enabled: taskNew.text.trim().length > 0
+                                onClicked: {
+                                    feed.addTask(taskNew.text)
+                                    taskNew.text = ""
+                                }
+                            }
+                        }
+                        ScrollView {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+                            contentWidth: availableWidth
+                            ColumnLayout {
+                                width: parent.width
+                                spacing: 8
+                                Repeater {
+                                    model: feed.tasksList
+                                    Rectangle {
+                                        required property var modelData
+                                        readonly property bool isDone: modelData.status === "done"
+                                        Layout.fillWidth: true
+                                        implicitHeight: taskRow.implicitHeight + 16
+                                        radius: 10
+                                        color: isDone ? Qt.rgba(.04, .09, .10, .55) : Qt.rgba(.05, .10, .14, .75)
+                                        border.color: isDone ? "#203a40" : "#25414a"
+                                        RowLayout {
+                                            id: taskRow
+                                            anchors.fill: parent; anchors.margins: 8; spacing: 10
+                                            CheckBox {
+                                                checked: isDone
+                                                onToggled: feed.toggleTask(modelData.index, checked)
+                                            }
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    text: modelData.text
+                                                    color: isDone ? "#6f8c96" : "#e9f4f8"
+                                                    font.pixelSize: 13
+                                                    font.strikeout: isDone
+                                                    wrapMode: Text.WordWrap
+                                                }
+                                                Text {
+                                                    visible: Boolean(modelData.date) || Boolean(modelData.note)
+                                                    text: (modelData.date ? modelData.date + "  " : "") + (modelData.note || "")
+                                                    color: "#678893"; font.pixelSize: 11
+                                                }
+                                            }
+                                            ToolButton {
+                                                text: "\u00D7"; font.pixelSize: 16
+                                                implicitWidth: 28; implicitHeight: 28
+                                                onClicked: feed.deleteTask(modelData.index)
+                                                ToolTip.text: qsTr("Delete task"); ToolTip.visible: hovered
+                                            }
+                                        }
+                                    }
+                                }
+                                Text {
+                                    visible: !feed.tasksList || feed.tasksList.length === 0
+                                    text: qsTr("No tasks yet. Add one above.")
+                                    color: "#678893"; font.pixelSize: 13
+                                    Layout.topMargin: 12
                                 }
                             }
                         }

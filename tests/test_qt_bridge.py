@@ -22,14 +22,16 @@ def isolated_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     mem = tmp_path / "memories.json"
     hb = tmp_path / "system_heartbeat.json"
     hist = tmp_path / "qt_chat_history.json"
+    tasks_md = tmp_path / "tasks.md"
     voices = tmp_path / "voices"
     voices.mkdir()
     monkeypatch.setattr(qb, "SWITCHES_PATH", sw)
     monkeypatch.setattr(qb, "MEMORIES_PATH", mem)
     monkeypatch.setattr(qb, "HEARTBEAT_PATH", hb)
     monkeypatch.setattr(qb, "CHAT_HISTORY_PATH", hist)
+    monkeypatch.setattr(qb, "TASKS_PATH", tasks_md)
     monkeypatch.setattr(qb, "VOICES_DIR", voices)
-    return {"switches": sw, "memories": mem, "heartbeat": hb, "history": hist, "voices": voices}
+    return {"switches": sw, "memories": mem, "heartbeat": hb, "history": hist, "tasks": tasks_md, "voices": voices}
 
 
 def test_set_model_persists_and_restores(isolated_paths, monkeypatch: pytest.MonkeyPatch):
@@ -121,3 +123,38 @@ def test_clean_tts_text_and_fit_badge():
     assert qb._fit_badge(4.0, 32.0) == "PERFECT"
     assert qb._fit_badge(16.0, 32.0) == "GOOD"
     assert qb._fit_badge(28.0, 32.0) == "HEAVY"
+
+
+def test_disk_alert_in_heartbeat(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(qb.ollama, "ping", lambda timeout=2: {"ok": True})
+    monkeypatch.setattr(qb.ollama, "list_models", lambda timeout=2: {"ok": True, "models": []})
+    monkeypatch.setattr(qb.brain, "route", lambda _: {"model": "gemma4:e4b-it-qat", "backend": "ollama"})
+    monkeypatch.setattr(qb, "_disk_usage", lambda _path="/": (93.5, 12.4))
+    notified: list[list[str]] = []
+    monkeypatch.setattr(qb, "_notify_alerts", lambda alerts: notified.append(list(alerts)))
+
+    hb = qb._handle_heartbeat()
+    assert hb["disk_used_pct"] == 93.5
+    assert hb["disk_free_gb"] == 12.4
+    assert any("Low disk" in a for a in hb["alerts"])
+    assert notified and any("Low disk" in a for a in notified[0])
+
+
+def test_tasks_add_toggle_delete(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(qb.ollama, "ping", lambda timeout=2: {"ok": False})
+    monkeypatch.setattr(qb.brain, "route", lambda _: {"model": "gemma4:e4b-it-qat", "backend": "ollama"})
+    monkeypatch.setattr(qb, "_notify_alerts", lambda _alerts: None)
+
+    hb = qb._handle_task_add("Ship Linux Glass Edition")
+    assert len(hb["tasks"]) == 1
+    assert hb["tasks"][0]["text"] == "Ship Linux Glass Edition"
+    assert hb["tasks"][0]["status"] == "open"
+
+    hb = qb._handle_task_toggle(0, True)
+    assert hb["tasks"][0]["status"] == "done"
+
+    hb = qb._handle_task_toggle(0, False)
+    assert hb["tasks"][0]["status"] == "open"
+
+    hb = qb._handle_task_delete(0)
+    assert hb["tasks"] == []

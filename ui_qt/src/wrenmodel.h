@@ -22,6 +22,7 @@ class WrenModel : public DashboardModel {
     Q_PROPERTY(QVariantList recommendedVoices READ recommendedVoices NOTIFY stateChanged)
     Q_PROPERTY(QVariantList switchesList READ switchesList NOTIFY stateChanged)
     Q_PROPERTY(QVariantList memoriesList READ memoriesList NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList tasksList READ tasksList NOTIFY stateChanged)
     Q_PROPERTY(QString lastReply READ lastReply NOTIFY replyReceived)
     Q_PROPERTY(QUrl avatarIdleUrl READ avatarIdleUrl CONSTANT)
     Q_PROPERTY(QUrl avatarTalkingUrl READ avatarTalkingUrl CONSTANT)
@@ -56,6 +57,7 @@ public:
     QVariantList recommendedVoices() const { return m_recVoices; }
     QVariantList switchesList() const { return m_switchesList; }
     QVariantList memoriesList() const { return m_memoriesList; }
+    QVariantList tasksList() const { return m_tasksList; }
     QString lastReply() const { return m_lastReply; }
     QUrl avatarIdleUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_idle.gif")); }
     QUrl avatarTalkingUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_talking.gif")); }
@@ -90,6 +92,19 @@ public:
 
     Q_INVOKABLE void forgetMemory(int id) {
         sendJson(QJsonObject{{"cmd", "memory_forget"}, {"id", id}});
+    }
+
+    Q_INVOKABLE void addTask(const QString &text) {
+        if (text.trimmed().isEmpty()) return;
+        sendJson(QJsonObject{{"cmd", "task_add"}, {"text", text.trimmed()}});
+    }
+
+    Q_INVOKABLE void toggleTask(int index, bool done) {
+        sendJson(QJsonObject{{"cmd", "task_toggle"}, {"index", index}, {"done", done}});
+    }
+
+    Q_INVOKABLE void deleteTask(int index) {
+        sendJson(QJsonObject{{"cmd", "task_delete"}, {"index", index}});
     }
 
     Q_INVOKABLE void clearChat() {
@@ -196,6 +211,7 @@ private:
         const double ramPct = o.value("ram_used_pct").toDouble();
         const double ramTotal = o.value("ram_total_gb").toDouble();
         const double cpuPct = o.value("cpu_pct").toDouble();
+        const double diskPct = o.value("disk_used_pct").toDouble();
         const int batPct = o.value("battery_pct").toInt(-1);
         QStringList alerts;
         for (const QJsonValue &av : o.value("alerts").toArray())
@@ -216,6 +232,7 @@ private:
         m_recModels = o.value("recommended_models").toArray().toVariantList();
         m_recVoices = o.value("recommended_voices").toArray().toVariantList();
         m_memoriesList = o.value("memories").toArray().toVariantList();
+        m_tasksList = o.value("tasks").toArray().toVariantList();
 
         m_switchesList.clear();
         const QJsonObject sw = o.value("switches").toObject();
@@ -253,6 +270,7 @@ private:
         QVariantList stripMetrics = {
             QVariantMap{{"k", "CPU"}, {"v", QString::number(cpuPct, 'f', 0)}, {"u", "%"}},
             QVariantMap{{"k", "RAM"}, {"v", QString::number(ramPct, 'f', 0)}, {"u", "%"}},
+            QVariantMap{{"k", "DISK"}, {"v", QString::number(diskPct, 'f', 0)}, {"u", "%"}},
             QVariantMap{{"k", "HEARTBEAT"}, {"v", QString::number(latency, 'f', 1)}, {"u", "ms"}},
             batPct >= 0
                 ? QVariantMap{{"k", "BATTERY"}, {"v", QString::number(batPct)}, {"u", "%"}}
@@ -310,6 +328,7 @@ private:
     QVariantList m_recVoices;
     QVariantList m_switchesList;
     QVariantList m_memoriesList;
+    QVariantList m_tasksList;
     QString m_lastReply;
     double m_lastChatMs = 0.0;
     bool m_busy = false;

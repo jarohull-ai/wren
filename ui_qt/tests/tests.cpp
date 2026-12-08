@@ -19,6 +19,7 @@ class TestModel : public DashboardModel {
     Q_PROPERTY(QVariantList recommendedVoices READ recommendedVoices NOTIFY stateChanged)
     Q_PROPERTY(QVariantList switchesList READ switchesList NOTIFY stateChanged)
     Q_PROPERTY(QVariantList memoriesList READ memoriesList NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList tasksList READ tasksList NOTIFY stateChanged)
     Q_PROPERTY(QUrl avatarIdleUrl READ avatarIdleUrl CONSTANT)
     Q_PROPERTY(QUrl avatarTalkingUrl READ avatarTalkingUrl CONSTANT)
     Q_PROPERTY(QUrl avatarIconUrl READ avatarIconUrl CONSTANT)
@@ -35,12 +36,16 @@ public:
     QVariantList recommendedVoices() const { return {}; }
     QVariantList switchesList() const { return {}; }
     QVariantList memoriesList() const { return {}; }
+    QVariantList tasksList() const { return {}; }
     QUrl avatarIdleUrl() const { return {}; }
     QUrl avatarTalkingUrl() const { return {}; }
     QUrl avatarIconUrl() const { return {}; }
 
     Q_INVOKABLE void sendChat(const QString &) {}
     Q_INVOKABLE void clearChat() {}
+    Q_INVOKABLE void addTask(const QString &) {}
+    Q_INVOKABLE void toggleTask(int, bool) {}
+    Q_INVOKABLE void deleteTask(int) {}
 
     void sample() override {
         publish("cpu", "42.0", "%", "detail", 42.0);

@@ -7,6 +7,7 @@ and exchanges one JSON object per line over stdin/stdout.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -27,6 +28,7 @@ SWITCHES_PATH = BASE / "self" / "switches.json"
 MEMORIES_PATH = BASE / "self" / "memories.json"
 HEARTBEAT_PATH = BASE / "self" / "system_heartbeat.json"
 CHAT_HISTORY_PATH = BASE / "self" / "qt_chat_history.json"
+TASKS_PATH = BASE / "self" / "tasks.md"
 VOICES_DIR = BASE / "voices"
 DEFAULT_OLLAMA_MODEL = "gemma4:e4b-it-qat"
 _PREV_CPU = None
@@ -168,6 +170,36 @@ def _battery_pct() -> int:
     except Exception:
         pass
     return -1
+
+
+def _disk_usage(path: str = "/") -> tuple[float, float]:
+    try:
+        du = shutil.disk_usage(path)
+        if du.total > 0:
+            used_pct = round((du.used / du.total) * 100.0, 1)
+            free_gb = round(du.free / (1024 ** 3), 1)
+            return used_pct, free_gb
+    except Exception:
+        pass
+    return 0.0, 0.0
+
+
+def _read_tasks() -> list[dict]:
+    try:
+        from tools import tasks as wren_tasks
+        parsed = wren_tasks.parse_tasks(TASKS_PATH)
+        out = []
+        for idx, t in enumerate(parsed.get("tasks", [])):
+            out.append({
+                "index": idx,
+                "text": t.get("text", ""),
+                "status": t.get("status", "open"),
+                "note": t.get("note") or "",
+                "date": t.get("date") or "",
+            })
+        return out
+    except Exception:
+        return []
 
 
 def _fit_badge(need_ram: float, total_ram: float) -> str:
@@ -366,6 +398,7 @@ def _handle_heartbeat() -> dict:
     ram_pct = _ram_used_pct()
     cpu_pct = _cpu_pct()
     bat_pct = _battery_pct()
+    disk_pct, disk_free_gb = _disk_usage("/")
     alerts = []
     if not ping.get("ok"):
         alerts.append("Ollama offline")
@@ -373,6 +406,8 @@ def _handle_heartbeat() -> dict:
         alerts.append(f"High RAM ({ram_pct:.0f}%)")
     if cpu_pct >= 90.0:
         alerts.append(f"High CPU ({cpu_pct:.0f}%)")
+    if disk_pct >= 90.0:
+        alerts.append(f"Low disk ({disk_pct:.0f}% used, {disk_free_gb:.1f} GB free)")
     if 0 <= bat_pct <= 15:
         alerts.append(f"Low battery ({bat_pct}%)")
     if alerts:
@@ -380,6 +415,7 @@ def _handle_heartbeat() -> dict:
 
     sw = _read_switches()
     memories = _read_live_memories(50)
+    tasks_list = _read_tasks()
     rec_llms, rec_voices = _build_recommendations(models, ram_total, active)
     hb = {
         "ok": True,
@@ -394,11 +430,14 @@ def _handle_heartbeat() -> dict:
         "ram_used_pct": ram_pct,
         "cpu_pct": cpu_pct,
         "battery_pct": bat_pct,
+        "disk_used_pct": disk_pct,
+        "disk_free_gb": disk_free_gb,
         "alerts": alerts,
         "gpu": _detect_gpu(),
         "cpu_cores": os.cpu_count() or 0,
         "memory_count": len(memories),
         "memories": memories,
+        "tasks": tasks_list,
         "switches": sw,
         "recommended_models": rec_llms,
         "recommended_voices": rec_voices,
@@ -414,6 +453,8 @@ def _handle_heartbeat() -> dict:
             "ram_used_pct": ram_pct,
             "ram_total_gb": ram_total,
             "battery_pct": bat_pct,
+            "disk_used_pct": disk_pct,
+            "disk_free_gb": disk_free_gb,
             "alerts": alerts,
         }, indent=2) + "\n", encoding="utf-8")
     except Exception:
@@ -447,6 +488,36 @@ def _handle_set_switch(key: str, value: bool) -> dict:
     sw[str(key)] = bool(value)
     SWITCHES_PATH.parent.mkdir(parents=True, exist_ok=True)
     SWITCHES_PATH.write_text(json.dumps(sw, indent=2) + "\n", encoding="utf-8")
+    return _handle_heartbeat()
+
+
+def _handle_task_add(text: str) -> dict:
+    clean = (text or "").strip()
+    if clean:
+        from tools import tasks as wren_tasks
+        TASKS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        wren_tasks.add_task(TASKS_PATH, clean)
+    return _handle_heartbeat()
+
+
+def _handle_task_toggle(index: int, done: bool) -> dict:
+    from tools import tasks as wren_tasks
+    if TASKS_PATH.exists():
+        if done:
+            wren_tasks.mark_done(TASKS_PATH, int(index), "done")
+        else:
+            wren_tasks.mark_open(TASKS_PATH, int(index))
+    return _handle_heartbeat()
+
+
+def _handle_task_delete(index: int) -> dict:
+    from tools import tasks as wren_tasks
+    if TASKS_PATH.exists():
+        parsed = wren_tasks.parse_tasks(TASKS_PATH)
+        idx = int(index)
+        if 0 <= idx < len(parsed.get("tasks", [])):
+            parsed["tasks"].pop(idx)
+            wren_tasks.write_tasks(TASKS_PATH, parsed)
     return _handle_heartbeat()
 
 
@@ -539,6 +610,7 @@ def _heartbeat_context_line() -> str:
             return (
                 f"[Live system heartbeat: Time {now_str}, CPU {d.get('cpu_pct', 0)}%, "
                 f"RAM {d.get('ram_used_pct', 0)}% of {d.get('ram_total_gb', 0)}GB, "
+                f"Disk {d.get('disk_used_pct', 0)}% ({d.get('disk_free_gb', 0)}GB free), "
                 f"Battery {bat}, Model {d.get('active_model') or 'none'} "
                 f"({d.get('ollama_latency_ms', 0)}ms), Alerts: {al}]\n"
             )
@@ -664,6 +736,12 @@ def main() -> int:
                 resp = _handle_memory_add(req.get("text", ""))
             elif cmd == "memory_forget":
                 resp = _handle_memory_forget(req.get("id", -1))
+            elif cmd == "task_add":
+                resp = _handle_task_add(req.get("text", ""))
+            elif cmd == "task_toggle":
+                resp = _handle_task_toggle(req.get("index", -1), bool(req.get("done", False)))
+            elif cmd == "task_delete":
+                resp = _handle_task_delete(req.get("index", -1))
             elif cmd == "get_history":
                 resp = _handle_get_history()
             elif cmd == "clear_chat":
