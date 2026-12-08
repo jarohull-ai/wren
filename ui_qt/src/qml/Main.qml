@@ -184,7 +184,7 @@ ApplicationWindow {
                                 color: Qt.rgba(.02, .05, .08, .78)
                                 Text {
                                     anchors.centerIn: parent
-                                    text: chatSending ? qsTr("WREN · MYŚLI...") : qsTr("WREN · ONLINE")
+                                    text: chatSending ? qsTr("WREN · THINKING...") : qsTr("WREN · ONLINE")
                                     color: chatSending ? win.accent : "#9bb8c2"
                                     font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.DemiBold
                                 }
@@ -230,7 +230,7 @@ ApplicationWindow {
                                             onClicked: {
                                                 msgBody.selectAll(); msgBody.copy(); msgBody.deselect()
                                             }
-                                            ToolTip.text: qsTr("Kopiuj"); ToolTip.visible: hovered
+                                            ToolTip.text: qsTr("Copy"); ToolTip.visible: hovered
                                         }
                                     }
                                     TextEdit {
@@ -251,7 +251,7 @@ ApplicationWindow {
                             Text {
                                 anchors.centerIn: parent
                                 visible: chatLog.count === 0
-                                text: qsTr("Napisz do Wren...")
+                                text: qsTr("Say hello to Wren...")
                                 color: "#678893"; font.pixelSize: 18
                             }
                         }
@@ -266,7 +266,7 @@ ApplicationWindow {
                                     id: chatInput
                                     selectByMouse: true
                                     wrapMode: TextArea.Wrap
-                                    placeholderText: chatSending ? qsTr("Wren myśli...") : qsTr("Wpisz wiadomość (Enter wysyła, Shift+Enter nowa linia)...")
+                                    placeholderText: chatSending ? qsTr("Wren is thinking...") : qsTr("Type a message (Enter sends, Shift+Enter new line)...")
                                     enabled: !chatSending
                                     color: "#eff9ff"; font.pixelSize: 14
                                     Keys.onReturnPressed: function(event) {
@@ -281,13 +281,13 @@ ApplicationWindow {
                             }
                             Button {
                                 id: sendBtn
-                                text: chatSending ? "..." : qsTr("Wyślij")
+                                text: chatSending ? "..." : qsTr("Send")
                                 highlighted: true
                                 enabled: !chatSending && chatInput.text.trim().length > 0
                                 onClicked: {
                                     var t = chatInput.text.trim()
                                     if (!t.length) return
-                                    chatLog.append({ who: "Ty", text: t })
+                                    chatLog.append({ who: "You", text: t })
                                     chatList.positionViewAtEnd()
                                     chatInput.text = ""
                                     chatSending = true
@@ -302,7 +302,7 @@ ApplicationWindow {
                                     chatLog.clear()
                                     feed.clearChat()
                                 }
-                                ToolTip.text: qsTr("Wyczyść czat (pamięć zostaje)"); ToolTip.visible: hovered
+                                ToolTip.text: qsTr("Clear chat (keeps memories)"); ToolTip.visible: hovered
                             }
                         }
                         }
@@ -375,18 +375,18 @@ ApplicationWindow {
                                 RowLayout {
                                     anchors.fill: parent; anchors.margins: 12
                                     Text {
-                                        text: qsTr("Twój sprzęt: ") + feed.hardwareSummary
+                                        text: qsTr("Hardware: ") + feed.hardwareSummary
                                         color: "#e6f7ff"; font.pixelSize: 13; font.weight: Font.Medium
                                     }
                                     Item { Layout.fillWidth: true }
                                     Text {
-                                        text: qsTr("Aktywny: ") + (feed.activeModel || "-")
+                                        text: qsTr("Active: ") + (feed.activeModel || "-")
                                         color: win.accent; font.pixelSize: 12; font.family: "monospace"
                                     }
                                 }
                             }
 
-                            Text { text: qsTr("Modele językowe (LLM · dopasowane do sprzętu)"); color: win.accent; font.pixelSize: 14; font.weight: Font.DemiBold }
+                            Text { text: qsTr("Language Models (LLM · matched to your hardware)"); color: win.accent; font.pixelSize: 14; font.weight: Font.DemiBold }
                             Repeater {
                                 model: feed.recommendedModels
                                 Rectangle {
@@ -411,7 +411,7 @@ ApplicationWindow {
                                             Text { anchors.centerIn: parent; text: modelData.fit; color: "#eff9ff"; font.pixelSize: 10; font.weight: Font.DemiBold }
                                         }
                                         Button {
-                                            text: modelData.active ? qsTr("Aktywny") : (modelData.installed ? qsTr("Użyj") : qsTr("Brak w Ollama"))
+                                            text: modelData.active ? qsTr("Active") : (modelData.installed ? qsTr("Use") : qsTr("Not in Ollama"))
                                             enabled: modelData.installed && !modelData.active
                                             highlighted: modelData.active
                                             onClicked: feed.setModel(modelData.id)
@@ -420,7 +420,7 @@ ApplicationWindow {
                                 }
                             }
 
-                            Text { text: qsTr("Głosy TTS (Edge Neural PL / Piper Offline)"); color: win.accent; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.topMargin: 8 }
+                            Text { text: qsTr("TTS Voices (Edge Neural / Piper Offline)"); color: win.accent; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.topMargin: 8 }
                             Repeater {
                                 model: feed.recommendedVoices
                                 Rectangle {
@@ -439,13 +439,13 @@ ApplicationWindow {
                                         }
                                         Item { Layout.fillWidth: true }
                                         Button {
-                                            text: qsTr("Odsłuchaj")
+                                            text: qsTr("Preview")
                                             flat: true
                                             enabled: modelData.installed
                                             onClicked: feed.testVoice(modelData.id)
                                         }
                                         Button {
-                                            text: modelData.active ? qsTr("Aktywny") : (modelData.installed ? qsTr("Użyj") : qsTr("Brak pliku"))
+                                            text: modelData.active ? qsTr("Active") : (modelData.installed ? qsTr("Use") : qsTr("Missing file"))
                                             enabled: modelData.installed && !modelData.active
                                             highlighted: modelData.active
                                             onClicked: feed.setVoice(modelData.id)
@@ -463,7 +463,7 @@ ApplicationWindow {
                         ColumnLayout {
                             width: parent.width
                             spacing: 8
-                            Text { text: qsTr("Uprawnienia i przełączniki Wren (self/switches.json)"); color: win.accent; font.pixelSize: 14; font.weight: Font.DemiBold }
+                            Text { text: qsTr("Wren Permissions & Switches (self/switches.json)"); color: win.accent; font.pixelSize: 14; font.weight: Font.DemiBold }
                             Repeater {
                                 model: feed.switchesList
                                 Rectangle {
@@ -491,27 +491,27 @@ ApplicationWindow {
                     // TAB 3: MEMORY (search, add, forget)
                     ColumnLayout {
                         spacing: 10
-                        Text { text: qsTr("Pamięć trwała Wren (self/memories.json)"); color: win.accent; font.pixelSize: 14; font.weight: Font.DemiBold }
+                        Text { text: qsTr("Wren Forever Memory (self/memories.json)"); color: win.accent; font.pixelSize: 14; font.weight: Font.DemiBold }
                         RowLayout {
                             Layout.fillWidth: true; spacing: 8
                             TextField {
                                 id: memSearch
                                 Layout.fillWidth: true
                                 selectByMouse: true
-                                placeholderText: qsTr("Szukaj we wspomnieniach...")
+                                placeholderText: qsTr("Search memories...")
                                 color: "#eff9ff"; font.pixelSize: 13
                             }
                             TextField {
                                 id: memNew
                                 Layout.fillWidth: true
                                 selectByMouse: true
-                                placeholderText: qsTr("Dodaj nowy fakt do pamięci...")
+                                placeholderText: qsTr("Add a new fact to memory...")
                                 color: "#eff9ff"; font.pixelSize: 13
                                 onAccepted: addMemBtn.clicked()
                             }
                             Button {
                                 id: addMemBtn
-                                text: qsTr("+ Dodaj")
+                                text: qsTr("+ Add")
                                 highlighted: true
                                 enabled: memNew.text.trim().length > 0
                                 onClicked: {
@@ -551,7 +551,7 @@ ApplicationWindow {
                                                 text: "\u00D7"; font.pixelSize: 16
                                                 implicitWidth: 28; implicitHeight: 28
                                                 onClicked: feed.forgetMemory(modelData.id)
-                                                ToolTip.text: qsTr("Zapomnij"); ToolTip.visible: hovered
+                                                ToolTip.text: qsTr("Forget"); ToolTip.visible: hovered
                                             }
                                         }
                                     }
@@ -581,7 +581,7 @@ ApplicationWindow {
         background: Rectangle { color: "#101c24"; border.color: "#36515c" }
         ColumnLayout {
             anchors.fill: parent; anchors.margins: 24; spacing: 14
-            Text { text: qsTr("Ustawienia wyglądu"); color: "#e6f7ff"; font.pixelSize: 22 }
+            Text { text: qsTr("Appearance settings"); color: "#e6f7ff"; font.pixelSize: 22 }
             Text { text: qsTr("Language"); color: win.accent; font.pixelSize: 13 }
             ComboBox {
                 Layout.fillWidth: true
@@ -600,7 +600,7 @@ ApplicationWindow {
             Text { text: qsTr("Glass density"); color: win.accent; font.pixelSize: 13 }
             Slider { Layout.fillWidth: true; from: .45; to: .98; value: feed.glass; onMoved: feed.glass = value }
             Item { Layout.fillHeight: true }
-            Button { text: qsTr("Zamknij"); onClicked: settingsDrawer.close() }
+            Button { text: qsTr("Close"); onClicked: settingsDrawer.close() }
         }
     }
 }
