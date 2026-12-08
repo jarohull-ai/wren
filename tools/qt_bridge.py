@@ -414,8 +414,12 @@ def _handle_goose_do(task_text: str) -> dict:
     env = dict(os.environ)
     env["GOOSE_MODE"] = "auto"
     env["NO_COLOR"] = "1"
+    goose_prompt = (
+        "Context: You are executing a local Linux task on behalf of Wren, a local AI companion on Arch Linux (Omarchy/Hyprland). "
+        "Be concise.\nTask: " + task_text
+    )
     proc = subprocess.Popen(
-        [goose_bin, "run", "--no-session", "--text", task_text],
+        [goose_bin, "run", "--no-session", "--text", goose_prompt],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -450,9 +454,16 @@ def _handle_chat(text: str) -> dict:
     if stripped.lower().startswith("/do "):
         return _handle_goose_do(stripped[4:].strip())
     from gui import chat as gui_chat
+    from tools import runner as _runner
     t0 = time.monotonic()
-    ctx = _heartbeat_context_line()
-    res = gui_chat.chat_turn(ctx + text if ctx else text)
+    ctx = _heartbeat_context_line().strip()
+    orig_sys = _runner.SYSTEM_PROMPT
+    try:
+        if ctx:
+            _runner.SYSTEM_PROMPT = orig_sys + "\n" + ctx
+        res = gui_chat.chat_turn(text)
+    finally:
+        _runner.SYSTEM_PROMPT = orig_sys
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
     reply = res.get("reply") or ""
     if reply and _read_switches().get("voice", False):

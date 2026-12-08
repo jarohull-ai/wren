@@ -258,14 +258,26 @@ ApplicationWindow {
 
                         RowLayout {
                             Layout.fillWidth: true; spacing: 10
-                            TextField {
-                                id: chatInput
+                            ScrollView {
                                 Layout.fillWidth: true
-                                selectByMouse: true
-                                placeholderText: chatSending ? qsTr("Wren myśli...") : qsTr("Wpisz wiadomość...")
-                                enabled: !chatSending
-                                color: "#eff9ff"; font.pixelSize: 14
-                                onAccepted: sendBtn.clicked()
+                                Layout.preferredHeight: Math.min(110, Math.max(42, chatInput.contentHeight + 16))
+                                clip: true
+                                TextArea {
+                                    id: chatInput
+                                    selectByMouse: true
+                                    wrapMode: TextArea.Wrap
+                                    placeholderText: chatSending ? qsTr("Wren myśli...") : qsTr("Wpisz wiadomość (Enter wysyła, Shift+Enter nowa linia)...")
+                                    enabled: !chatSending
+                                    color: "#eff9ff"; font.pixelSize: 14
+                                    Keys.onReturnPressed: function(event) {
+                                        if (event.modifiers & Qt.ShiftModifier) {
+                                            event.accepted = false
+                                        } else {
+                                            event.accepted = true
+                                            sendBtn.clicked()
+                                        }
+                                    }
+                                }
                             }
                             Button {
                                 id: sendBtn
