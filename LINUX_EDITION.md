@@ -15,7 +15,9 @@ A native Linux desktop frontend and workflow layer built **on top of Bunny's Wre
 
 ## Demo
 
-*(Add screenshot / demo video here once recorded.)*
+![Wren Linux Glass UI Preview](docs/wren-linux-preview.png)
+
+- **Full 3-part demo video (3.3 MB, H.264)**: [docs/wren-linux-demo.mp4](docs/wren-linux-demo.mp4) — shows live Git audit in the integrated frosted-glass terminal, live `pytest` execution (`25 passed`), Forever Memory search/add, and the UMBRA/Hermes hardware & voice selector.
 
 ## Quick Start (Arch Linux / Omarchy)
 
