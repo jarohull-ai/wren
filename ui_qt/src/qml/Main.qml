@@ -466,28 +466,72 @@ ApplicationWindow {
                         }
                     }
 
-                    // TAB 3: MEMORY
-                    ScrollView {
-                        clip: true
-                        contentWidth: availableWidth
-                        ColumnLayout {
-                            width: parent.width
-                            spacing: 8
-                            Text { text: qsTr("Pamięć trwała Wren (self/memories.json)"); color: win.accent; font.pixelSize: 14; font.weight: Font.DemiBold }
-                            Repeater {
-                                model: feed.memoriesList
-                                Rectangle {
-                                    required property var modelData
-                                    Layout.fillWidth: true
-                                    implicitHeight: memTxt.implicitHeight + 20
-                                    radius: 10
-                                    color: Qt.rgba(.05, .10, .14, .7)
-                                    border.color: "#25414a"
-                                    Text {
-                                        id: memTxt
-                                        anchors.fill: parent; anchors.margins: 10
-                                        text: "#" + modelData.id + "  " + modelData.text
-                                        color: "#e9f4f8"; font.pixelSize: 13; wrapMode: Text.WordWrap
+                    // TAB 3: MEMORY (search, add, forget)
+                    ColumnLayout {
+                        spacing: 10
+                        Text { text: qsTr("Pamięć trwała Wren (self/memories.json)"); color: win.accent; font.pixelSize: 14; font.weight: Font.DemiBold }
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 8
+                            TextField {
+                                id: memSearch
+                                Layout.fillWidth: true
+                                selectByMouse: true
+                                placeholderText: qsTr("Szukaj we wspomnieniach...")
+                                color: "#eff9ff"; font.pixelSize: 13
+                            }
+                            TextField {
+                                id: memNew
+                                Layout.fillWidth: true
+                                selectByMouse: true
+                                placeholderText: qsTr("Dodaj nowy fakt do pamięci...")
+                                color: "#eff9ff"; font.pixelSize: 13
+                                onAccepted: addMemBtn.clicked()
+                            }
+                            Button {
+                                id: addMemBtn
+                                text: qsTr("+ Dodaj")
+                                highlighted: true
+                                enabled: memNew.text.trim().length > 0
+                                onClicked: {
+                                    feed.addMemory(memNew.text)
+                                    memNew.text = ""
+                                }
+                            }
+                        }
+                        ScrollView {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+                            contentWidth: availableWidth
+                            ColumnLayout {
+                                width: parent.width
+                                spacing: 8
+                                Repeater {
+                                    model: feed.memoriesList
+                                    Rectangle {
+                                        required property var modelData
+                                        readonly property string q: memSearch.text.trim().toLowerCase()
+                                        visible: q.length === 0 || String(modelData.text).toLowerCase().indexOf(q) >= 0
+                                        Layout.fillWidth: true
+                                        implicitHeight: memRow.implicitHeight + 16
+                                        radius: 10
+                                        color: Qt.rgba(.05, .10, .14, .7)
+                                        border.color: "#25414a"
+                                        RowLayout {
+                                            id: memRow
+                                            anchors.fill: parent; anchors.margins: 8; spacing: 10
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: "#" + modelData.id + "  " + modelData.text
+                                                color: "#e9f4f8"; font.pixelSize: 13; wrapMode: Text.WordWrap
+                                            }
+                                            ToolButton {
+                                                text: "\u00D7"; font.pixelSize: 16
+                                                implicitWidth: 28; implicitHeight: 28
+                                                onClicked: feed.forgetMemory(modelData.id)
+                                                ToolTip.text: qsTr("Zapomnij"); ToolTip.visible: hovered
+                                            }
+                                        }
                                     }
                                 }
                             }

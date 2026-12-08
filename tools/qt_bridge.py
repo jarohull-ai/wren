@@ -324,6 +324,27 @@ def _handle_set_switch(key: str, value: bool) -> dict:
     return _handle_heartbeat()
 
 
+def _handle_memory_add(text: str) -> dict:
+    clean = (text or "").strip()
+    if clean:
+        from tools import forever_memory as fm
+        store = fm.load_memories(MEMORIES_PATH) if MEMORIES_PATH.exists() else fm.empty_store()
+        fm.learn_turn(store, clean, speaker="owner")
+        fm.save_memories(store, MEMORIES_PATH)
+    return _handle_heartbeat()
+
+
+def _handle_memory_forget(mem_id: int) -> dict:
+    from tools import forever_memory as fm
+    if MEMORIES_PATH.exists():
+        store = fm.load_memories(MEMORIES_PATH)
+        for r in store.get("rows", []):
+            if isinstance(r, dict) and r.get("id") == int(mem_id):
+                r["status"] = "forgotten"
+        fm.save_memories(store, MEMORIES_PATH)
+    return _handle_heartbeat()
+
+
 def _handle_set_voice(voice: str) -> dict:
     sw = _read_switches()
     sw["tts_voice"] = str(voice or DEFAULT_VOICE)
@@ -454,6 +475,10 @@ def main() -> int:
                 resp = _handle_set_voice(req.get("voice", ""))
             elif cmd == "test_voice":
                 resp = _handle_test_voice(req.get("voice", ""))
+            elif cmd == "memory_add":
+                resp = _handle_memory_add(req.get("text", ""))
+            elif cmd == "memory_forget":
+                resp = _handle_memory_forget(req.get("id", -1))
             elif cmd == "chat":
                 resp = _handle_chat(req.get("text", ""))
             elif cmd == "quit":

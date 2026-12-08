@@ -82,6 +82,15 @@ public:
         sendJson(QJsonObject{{"cmd", "test_voice"}, {"voice", voice}});
     }
 
+    Q_INVOKABLE void addMemory(const QString &text) {
+        if (text.trimmed().isEmpty()) return;
+        sendJson(QJsonObject{{"cmd", "memory_add"}, {"text", text.trimmed()}});
+    }
+
+    Q_INVOKABLE void forgetMemory(int id) {
+        sendJson(QJsonObject{{"cmd", "memory_forget"}, {"id", id}});
+    }
+
     void sample() override {
         if (m_proc.state() == QProcess::NotRunning)
             startBridge();
