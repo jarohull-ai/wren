@@ -241,6 +241,7 @@ def _generate_locked(model, user_text, url=None, max_tokens=None,
             "model": model,
             "messages": list(messages),
             "stream": False,
+            "think": False,
             "options": {"temperature": temperature},
         }
         if max_tokens is not None:
