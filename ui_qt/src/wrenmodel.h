@@ -72,6 +72,14 @@ public:
         sendJson(QJsonObject{{"cmd", "set_switch"}, {"key", key}, {"value", value}});
     }
 
+    Q_INVOKABLE void setVoice(const QString &voice) {
+        sendJson(QJsonObject{{"cmd", "set_voice"}, {"voice", voice}});
+    }
+
+    Q_INVOKABLE void testVoice(const QString &voice) {
+        sendJson(QJsonObject{{"cmd", "test_voice"}, {"voice", voice}});
+    }
+
     void sample() override {
         if (m_proc.state() == QProcess::NotRunning)
             startBridge();

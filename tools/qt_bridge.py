@@ -36,11 +36,14 @@ LLM_CATALOG = [
 ]
 
 TTS_CATALOG = [
-    {"id": "pl_PL-gosia-medium", "label": "Piper PL · Gosia (medium)", "engine": "piper", "lang": "PL", "size_mb": 63, "role": "Natural Polish female voice (offline)"},
-    {"id": "pl_PL-darkman-medium", "label": "Piper PL · Darkman (medium)", "engine": "piper", "lang": "PL", "size_mb": 63, "role": "Clear Polish male voice (offline)"},
-    {"id": "pl_PL-mc_speech-medium", "label": "Piper PL · MC Speech", "engine": "piper", "lang": "PL", "size_mb": 63, "role": "Polish narrator voice (offline)"},
-    {"id": "en_US-lessac-medium", "label": "Piper EN · Lessac (medium)", "engine": "piper", "lang": "EN", "size_mb": 63, "role": "Natural English voice (offline)"},
+    {"id": "pl-PL-ZofiaNeural", "label": "Edge Neural · Zofia (PL)", "engine": "edge-tts", "lang": "PL", "size_mb": 0, "role": "Naturalny polski głos kobiecy (neural)"},
+    {"id": "pl-PL-MarekNeural", "label": "Edge Neural · Marek (PL)", "engine": "edge-tts", "lang": "PL", "size_mb": 0, "role": "Naturalny polski głos męski (neural)"},
+    {"id": "pl_PL-darkman-medium", "label": "Piper Offline · Darkman (PL)", "engine": "piper", "lang": "PL", "size_mb": 63, "role": "100% offline polski głos męski"},
+    {"id": "en-US-AriaNeural", "label": "Edge Neural · Aria (EN)", "engine": "edge-tts", "lang": "EN", "size_mb": 0, "role": "Natural English female voice"},
 ]
+
+DEFAULT_VOICE = "pl-PL-ZofiaNeural"
+_SPEAK_PROC = None
 
 _GPU_CACHE = None
 
@@ -154,13 +157,55 @@ def _build_recommendations(installed_models: list, total_ram: float, active_mode
     if VOICES_DIR.exists():
         for p in VOICES_DIR.glob("*.onnx"):
             installed_voices.add(p.stem)
+    active_voice = _read_switches().get("tts_voice") or DEFAULT_VOICE
     voices = []
     for v in TTS_CATALOG:
+        is_installed = (v["engine"] == "edge-tts") or (v["id"] in installed_voices)
         voices.append({
             **v,
-            "installed": v["id"] in installed_voices,
+            "installed": is_installed,
+            "active": v["id"] == active_voice,
         })
     return llms, voices
+
+
+def _clean_tts_text(text: str) -> str:
+    import re
+    t = re.sub(r"[*_`#]+", "", text or "")
+    t = re.sub(r"\s+", " ", t).strip()
+    return t[:800]
+
+
+def _speak_async(text: str, voice_id: str | None = None) -> None:
+    global _SPEAK_PROC
+    clean = _clean_tts_text(text)
+    if not clean:
+        return
+    if _SPEAK_PROC is not None and _SPEAK_PROC.poll() is None:
+        try:
+            _SPEAK_PROC.terminate()
+        except Exception:
+            pass
+    vid = voice_id or _read_switches().get("tts_voice") or DEFAULT_VOICE
+    edge_bin = os.path.expanduser("~/.local/bin/edge-tts")
+    piper_bin = os.path.expanduser("~/.local/bin/piper")
+    tmp_mp3 = "/tmp/wren-tts.mp3"
+    if vid.endswith("Neural") and os.path.exists(edge_bin):
+        cmd = [
+            "bash", "-lc",
+            f'"{edge_bin}" --voice "{vid}" --text "$1" --write-media "{tmp_mp3}" && mpv --no-video --really-quiet "{tmp_mp3}"',
+            "_", clean,
+        ]
+        _SPEAK_PROC = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif os.path.exists(piper_bin):
+        onnx = VOICES_DIR / f"{vid}.onnx"
+        if onnx.exists():
+            cmd = [
+                "bash", "-lc",
+                f'printf "%s" "$1" | "{piper_bin}" --model "{onnx}" --length_scale 0.92 --output-raw | pw-play --raw --rate 22050 --channels 1 --format s16 -',
+                "_", clean,
+            ]
+            _SPEAK_PROC = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def _handle_heartbeat() -> dict:
@@ -213,15 +258,33 @@ def _handle_set_switch(key: str, value: bool) -> dict:
     return _handle_heartbeat()
 
 
+def _handle_set_voice(voice: str) -> dict:
+    sw = _read_switches()
+    sw["tts_voice"] = str(voice or DEFAULT_VOICE)
+    SWITCHES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SWITCHES_PATH.write_text(json.dumps(sw, indent=2) + "\n", encoding="utf-8")
+    return _handle_heartbeat()
+
+
+def _handle_test_voice(voice: str) -> dict:
+    vid = str(voice or DEFAULT_VOICE)
+    sample = "Hello, I am Wren. This is how my voice sounds." if vid.startswith("en-") else "Cześć Jaro, tu Wren. Tak brzmi ten głos."
+    _speak_async(sample, voice_id=vid)
+    return {"ok": True, "cmd": "test_voice", "voice": vid}
+
+
 def _handle_chat(text: str) -> dict:
     from gui import chat as gui_chat
     t0 = time.monotonic()
     res = gui_chat.chat_turn(text)
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    reply = res.get("reply") or ""
+    if reply and _read_switches().get("voice", False):
+        _speak_async(reply)
     return {
         "ok": bool(res.get("ok")),
         "cmd": "chat",
-        "reply": res.get("reply") or "",
+        "reply": reply,
         "model": res.get("model") or "",
         "rule_only": bool(res.get("rule_only")),
         "latency_ms": dt_ms,
@@ -242,6 +305,10 @@ def main() -> int:
                 resp = _handle_set_model(req.get("model", ""))
             elif cmd == "set_switch":
                 resp = _handle_set_switch(req.get("key", ""), req.get("value", False))
+            elif cmd == "set_voice":
+                resp = _handle_set_voice(req.get("voice", ""))
+            elif cmd == "test_voice":
+                resp = _handle_test_voice(req.get("voice", ""))
             elif cmd == "chat":
                 resp = _handle_chat(req.get("text", ""))
             elif cmd == "quit":

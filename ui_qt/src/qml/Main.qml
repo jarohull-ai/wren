@@ -323,28 +323,35 @@ ApplicationWindow {
                                 }
                             }
 
-                            Text { text: qsTr("Głosy TTS (offline · Piper PL / EN)"); color: win.accent; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.topMargin: 8 }
+                            Text { text: qsTr("Głosy TTS (Edge Neural PL / Piper Offline)"); color: win.accent; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.topMargin: 8 }
                             Repeater {
                                 model: feed.recommendedVoices
                                 Rectangle {
                                     required property var modelData
                                     Layout.fillWidth: true
-                                    implicitHeight: 52
+                                    implicitHeight: 56
                                     radius: 10
-                                    color: Qt.rgba(.05, .10, .14, .7)
-                                    border.color: "#25414a"
+                                    color: modelData.active ? Qt.rgba(.08, .22, .24, .85) : Qt.rgba(.05, .10, .14, .7)
+                                    border.color: modelData.active ? win.accent : "#25414a"
                                     RowLayout {
-                                        anchors.fill: parent; anchors.margins: 12; spacing: 12
+                                        anchors.fill: parent; anchors.margins: 12; spacing: 10
                                         ColumnLayout {
                                             spacing: 2
                                             Text { text: modelData.label; color: "#eff9ff"; font.pixelSize: 13; font.weight: Font.DemiBold }
-                                            Text { text: modelData.role + " · " + modelData.lang + " · " + modelData.size_mb + " MB"; color: "#8eaab5"; font.pixelSize: 11 }
+                                            Text { text: modelData.role + " · " + modelData.lang + " · " + modelData.engine; color: "#8eaab5"; font.pixelSize: 11 }
                                         }
                                         Item { Layout.fillWidth: true }
-                                        Text {
-                                            text: modelData.installed ? qsTr("Zainstalowany") : qsTr("Gotowy do pobrania")
-                                            color: modelData.installed ? "#6be38b" : "#9bb8c2"
-                                            font.pixelSize: 11
+                                        Button {
+                                            text: qsTr("Odsłuchaj")
+                                            flat: true
+                                            enabled: modelData.installed
+                                            onClicked: feed.testVoice(modelData.id)
+                                        }
+                                        Button {
+                                            text: modelData.active ? qsTr("Aktywny") : (modelData.installed ? qsTr("Użyj") : qsTr("Brak pliku"))
+                                            enabled: modelData.installed && !modelData.active
+                                            highlighted: modelData.active
+                                            onClicked: feed.setVoice(modelData.id)
                                         }
                                     }
                                 }
