@@ -385,7 +385,7 @@ def _handle_goose_do(task_text: str) -> dict:
     Path(script_path).write_text(
         "#!/usr/bin/env bash\n"
         f'printf "\\033[1;36m=== WREN · GOOSE AGENT ===\\033[0m\\nTask: %s\\n\\n" "$1"\n'
-        f'"{goose_bin}" run --no-session --text "$1" 2>&1 | tee "{log_path}"\n'
+        f'GOOSE_MODE=auto "{goose_bin}" run --no-session --text "$1" 2>&1 | tee "{log_path}"\n'
         'printf "\\n\\033[1;32m[Done — closing in 4s]\\033[0m\\n"\n'
         "sleep 4\n",
         encoding="utf-8",
