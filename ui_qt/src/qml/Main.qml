@@ -260,12 +260,15 @@ ApplicationWindow {
                             Layout.fillWidth: true; spacing: 10
                             ScrollView {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: Math.min(110, Math.max(42, chatInput.contentHeight + 16))
+                                Layout.preferredHeight: Math.min(120, Math.max(56, chatInput.contentHeight + 24))
                                 clip: true
                                 TextArea {
                                     id: chatInput
+                                    width: parent.width
                                     selectByMouse: true
                                     wrapMode: TextArea.Wrap
+                                    topPadding: 10
+                                    bottomPadding: 10
                                     placeholderText: chatSending ? qsTr("Wren is thinking...") : qsTr("Type a message (Enter sends, Shift+Enter new line)...")
                                     enabled: !chatSending
                                     color: "#eff9ff"; font.pixelSize: 14
