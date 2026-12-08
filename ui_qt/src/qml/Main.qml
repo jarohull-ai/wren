@@ -75,10 +75,13 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true; spacing: 14
                 Rectangle {
-                    width: 40; height: 40; radius: 12; color: "#163136"; border.color: win.accent
-                    Text {
-                        anchors.centerIn: parent; text: feed.mark
-                        font.pixelSize: 26; font.weight: Font.Light; color: win.accent
+                    width: 44; height: 44; radius: 12; color: "#050c12"; border.color: win.accent; clip: true
+                    Image {
+                        anchors.fill: parent
+                        anchors.margins: 1
+                        source: feed.avatarIconUrl
+                        fillMode: Image.PreserveAspectCrop
+                        smooth: true
                     }
                 }
                 ColumnLayout {

@@ -25,6 +25,7 @@ class WrenModel : public DashboardModel {
     Q_PROPERTY(QString lastReply READ lastReply NOTIFY replyReceived)
     Q_PROPERTY(QUrl avatarIdleUrl READ avatarIdleUrl CONSTANT)
     Q_PROPERTY(QUrl avatarTalkingUrl READ avatarTalkingUrl CONSTANT)
+    Q_PROPERTY(QUrl avatarIconUrl READ avatarIconUrl CONSTANT)
 public:
     explicit WrenModel(const QString &wrenRoot, QObject *parent = nullptr)
         : DashboardModel("wren-qt", "wren-qt", 90, parent),
@@ -58,6 +59,7 @@ public:
     QString lastReply() const { return m_lastReply; }
     QUrl avatarIdleUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_idle.gif")); }
     QUrl avatarTalkingUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_talking.gif")); }
+    QUrl avatarIconUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/wren_icon.png")); }
 
     Q_INVOKABLE void sendChat(const QString &text) {
         if (text.trimmed().isEmpty()) return;
