@@ -174,17 +174,38 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 anchors.margins: 10
                                 spacing: 4
-                                Text {
-                                    text: bubble.who
-                                    color: bubble.who === "Wren" ? win.accent : "#9bb8c2"
-                                    font.pixelSize: 11
-                                    font.weight: Font.DemiBold
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text {
+                                        text: bubble.who
+                                        color: bubble.who === "Wren" ? win.accent : "#9bb8c2"
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    ToolButton {
+                                        text: "\u29C9"
+                                        font.pixelSize: 12
+                                        implicitWidth: 26; implicitHeight: 24
+                                        onClicked: {
+                                            msgBody.selectAll()
+                                            msgBody.copy()
+                                            msgBody.deselect()
+                                        }
+                                        ToolTip.text: qsTr("Kopiuj"); ToolTip.visible: hovered
+                                    }
                                 }
-                                Text {
+                                TextEdit {
+                                    id: msgBody
                                     text: bubble.text
+                                    readOnly: true
+                                    selectByMouse: true
+                                    selectByKeyboard: true
                                     color: "#e9f4f8"
+                                    selectionColor: "#285a50"
+                                    selectedTextColor: "#ffffff"
                                     font.pixelSize: 14
-                                    wrapMode: Text.WordWrap
+                                    wrapMode: TextEdit.Wrap
                                     Layout.fillWidth: true
                                 }
                             }
@@ -204,6 +225,7 @@ ApplicationWindow {
                         TextField {
                             id: chatInput
                             Layout.fillWidth: true
+                            selectByMouse: true
                             placeholderText: chatSending ? qsTr("Wren myśli...") : qsTr("Wpisz wiadomość...")
                             enabled: !chatSending
                             color: "#eff9ff"

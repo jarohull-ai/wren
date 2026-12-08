@@ -151,7 +151,9 @@ SYSTEM_PROMPT = (
     "them, but when you talk about yourself, always speak in the "
     "first person, as \"I\" — never in the third person, never as "
     "\"they\", and never by your own name. Say \"I think…\", never "
-    "\"Wren thinks…\"."
+    "\"Wren thinks…\". Reply in the same language the user writes in "
+    "(e.g. Polish when addressed in Polish), naturally and directly, "
+    "without generic assistant catchphrases like 'How can I help you today?'."
 )
 
 # Vision image input: what the runner will accept, and the size cap.
