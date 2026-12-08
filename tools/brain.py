@@ -874,6 +874,21 @@ def route(task, models_dir=None):
     caller MUST use rule tools and say no brain is loaded."""
     slot = TASK_SLOTS.get(task, "brain")
     chain = CHAINS[slot]
+    env_ollama = os.environ.get("WREN_OLLAMA_MODEL", "").strip()
+    if env_ollama:
+        return {
+            "task": task,
+            "slot": slot,
+            "model": env_ollama,
+            "file": None,
+            "tier": "ollama",
+            "context": 8192,
+            "output_reserve": 1024,
+            "prompt_budget": 7168,
+            "backend": "ollama",
+            "chain": list(chain),
+            "status": f"Ollama model ({env_ollama})",
+        }
     found = scan_models(models_dir)
     # The owner's slot pick (tools/model_picker.py, Models tab)
     # wins over the chain: a pick names the file, and the pick
