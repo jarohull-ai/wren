@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -25,7 +26,9 @@ from tools import brain, ollama  # noqa: E402
 SWITCHES_PATH = BASE / "self" / "switches.json"
 MEMORIES_PATH = BASE / "self" / "memories.json"
 HEARTBEAT_PATH = BASE / "self" / "system_heartbeat.json"
+CHAT_HISTORY_PATH = BASE / "self" / "qt_chat_history.json"
 VOICES_DIR = BASE / "voices"
+DEFAULT_OLLAMA_MODEL = "gemma4:e4b-it-qat"
 _PREV_CPU = None
 
 # Curated LLM & TTS catalog for UMBRA/Hermes-style hardware-matched recommendations.
@@ -45,7 +48,9 @@ TTS_CATALOG = [
 ]
 
 DEFAULT_VOICE = "pl-PL-ZofiaNeural"
-_SPEAK_PROC = None
+_SPEAK_LOCK = threading.Lock()
+_SPEAK_PROCS: list[subprocess.Popen] = []
+_SPEAK_GEN = 0
 _LAST_NOTIFIED: dict[str, float] = {}
 
 
@@ -228,36 +233,125 @@ def _clean_tts_text(text: str) -> str:
     return t[:800]
 
 
-def _speak_async(text: str, voice_id: str | None = None) -> None:
-    global _SPEAK_PROC
-    clean = _clean_tts_text(text)
-    if not clean:
-        return
-    if _SPEAK_PROC is not None and _SPEAK_PROC.poll() is None:
+def _stop_speaking() -> int:
+    global _SPEAK_GEN
+    with _SPEAK_LOCK:
+        _SPEAK_GEN += 1
+        gen = _SPEAK_GEN
+        procs = list(_SPEAK_PROCS)
+        _SPEAK_PROCS.clear()
+    for p in procs:
         try:
-            _SPEAK_PROC.terminate()
+            if p.poll() is None:
+                p.terminate()
+            p.wait(timeout=1)
         except Exception:
-            pass
-    vid = voice_id or _read_switches().get("tts_voice") or DEFAULT_VOICE
+            try:
+                p.kill()
+                p.wait(timeout=1)
+            except Exception:
+                pass
+    return gen
+
+
+def _register_speak_proc(proc: subprocess.Popen, gen: int) -> bool:
+    with _SPEAK_LOCK:
+        if gen != _SPEAK_GEN:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1)
+            except Exception:
+                pass
+            return False
+        _SPEAK_PROCS.append(proc)
+        return True
+
+
+def _unregister_speak_proc(proc: subprocess.Popen) -> None:
+    with _SPEAK_LOCK:
+        if proc in _SPEAK_PROCS:
+            _SPEAK_PROCS.remove(proc)
+
+
+def _speak_worker(clean: str, vid: str, gen: int) -> None:
     edge_bin = os.path.expanduser("~/.local/bin/edge-tts")
     piper_bin = os.path.expanduser("~/.local/bin/piper")
     tmp_mp3 = "/tmp/wren-tts.mp3"
     if vid.endswith("Neural") and os.path.exists(edge_bin):
-        cmd = [
-            "bash", "-lc",
-            f'"{edge_bin}" --voice "{vid}" --text "$1" --write-media "{tmp_mp3}" && mpv --no-video --really-quiet "{tmp_mp3}"',
-            "_", clean,
-        ]
-        _SPEAK_PROC = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            tts = subprocess.Popen(
+                [edge_bin, "--voice", vid, "--text", clean, "--write-media", tmp_mp3],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if not _register_speak_proc(tts, gen):
+                return
+            rc = tts.wait()
+            _unregister_speak_proc(tts)
+            if rc != 0:
+                return
+            with _SPEAK_LOCK:
+                if gen != _SPEAK_GEN:
+                    return
+            mpv = subprocess.Popen(
+                ["mpv", "--no-video", "--really-quiet", tmp_mp3],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if not _register_speak_proc(mpv, gen):
+                return
+            mpv.wait()
+            _unregister_speak_proc(mpv)
+        except Exception:
+            pass
     elif os.path.exists(piper_bin):
         onnx = VOICES_DIR / f"{vid}.onnx"
-        if onnx.exists():
-            cmd = [
-                "bash", "-lc",
-                f'printf "%s" "$1" | "{piper_bin}" --model "{onnx}" --length_scale 0.92 --output-raw | pw-play --raw --rate 22050 --channels 1 --format s16 -',
-                "_", clean,
-            ]
-            _SPEAK_PROC = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not onnx.exists():
+            return
+        try:
+            piper = subprocess.Popen(
+                [piper_bin, "--model", str(onnx), "--length_scale", "0.92", "--output-raw"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            if not _register_speak_proc(piper, gen):
+                return
+            play = subprocess.Popen(
+                ["pw-play", "--raw", "--rate", "22050", "--channels", "1", "--format", "s16", "-"],
+                stdin=piper.stdout,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if piper.stdout is not None:
+                piper.stdout.close()
+            if not _register_speak_proc(play, gen):
+                piper.terminate()
+                piper.wait(timeout=1)
+                _unregister_speak_proc(piper)
+                return
+            if piper.stdin is not None:
+                try:
+                    piper.stdin.write(clean.encode("utf-8"))
+                    piper.stdin.close()
+                except Exception:
+                    pass
+            piper.wait()
+            play.wait()
+            _unregister_speak_proc(piper)
+            _unregister_speak_proc(play)
+        except Exception:
+            pass
+
+
+def _speak_async(text: str, voice_id: str | None = None) -> None:
+    clean = _clean_tts_text(text)
+    if not clean:
+        return
+    gen = _stop_speaking()
+    vid = voice_id or _read_switches().get("tts_voice") or DEFAULT_VOICE
+    t = threading.Thread(target=_speak_worker, args=(clean, vid, gen), daemon=True)
+    t.start()
 
 
 def _handle_heartbeat() -> dict:
@@ -327,12 +421,24 @@ def _handle_heartbeat() -> dict:
     return hb
 
 
+def _init_saved_model() -> None:
+    if os.environ.get("WREN_OLLAMA_MODEL"):
+        return
+    saved = str(_read_switches().get("ollama_model") or "").strip()
+    os.environ["WREN_OLLAMA_MODEL"] = saved or DEFAULT_OLLAMA_MODEL
+
+
 def _handle_set_model(model: str) -> dict:
     model = (model or "").strip()
+    sw = _read_switches()
     if model:
         os.environ["WREN_OLLAMA_MODEL"] = model
+        sw["ollama_model"] = model
     else:
         os.environ.pop("WREN_OLLAMA_MODEL", None)
+        sw.pop("ollama_model", None)
+    SWITCHES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SWITCHES_PATH.write_text(json.dumps(sw, indent=2) + "\n", encoding="utf-8")
     return _handle_heartbeat()
 
 
@@ -365,11 +471,44 @@ def _handle_memory_forget(mem_id: int) -> dict:
     return _handle_heartbeat()
 
 
-def _handle_clear_chat() -> dict:
-    ch = BASE / "self" / "chat_history.json"
+def _read_chat_history(limit: int = 100) -> list[dict]:
     try:
-        if ch.exists():
-            ch.write_text("[]\n", encoding="utf-8")
+        if CHAT_HISTORY_PATH.exists():
+            data = json.loads(CHAT_HISTORY_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                cleaned = [
+                    {"who": str(m.get("who", "")), "text": str(m.get("text", ""))}
+                    for m in data
+                    if isinstance(m, dict) and m.get("who") and m.get("text")
+                ]
+                return cleaned[-limit:]
+    except Exception:
+        pass
+    return []
+
+
+def _append_chat_history(user_text: str, reply_text: str, limit: int = 100) -> None:
+    try:
+        hist = _read_chat_history(limit)
+        if user_text:
+            hist.append({"who": "You", "text": user_text})
+        if reply_text:
+            hist.append({"who": "Wren", "text": reply_text})
+        hist = hist[-limit:]
+        CHAT_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CHAT_HISTORY_PATH.write_text(json.dumps(hist, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _handle_get_history() -> dict:
+    return {"ok": True, "cmd": "history", "messages": _read_chat_history(100)}
+
+
+def _handle_clear_chat() -> dict:
+    try:
+        CHAT_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CHAT_HISTORY_PATH.write_text("[]\n", encoding="utf-8")
     except Exception:
         pass
     return {"ok": True, "cmd": "clear_chat"}
@@ -472,7 +611,9 @@ def _handle_goose_do(task_text: str) -> dict:
 def _handle_chat(text: str) -> dict:
     stripped = (text or "").strip()
     if stripped.lower().startswith("/do "):
-        return _handle_goose_do(stripped[4:].strip())
+        res = _handle_goose_do(stripped[4:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
     from gui import chat as gui_chat
     from tools import runner as _runner
     t0 = time.monotonic()
@@ -486,6 +627,7 @@ def _handle_chat(text: str) -> dict:
         _runner.SYSTEM_PROMPT = orig_sys
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
     reply = res.get("reply") or ""
+    _append_chat_history(stripped, reply)
     if reply and _read_switches().get("voice", False):
         _speak_async(reply)
     return {
@@ -499,13 +641,15 @@ def _handle_chat(text: str) -> dict:
 
 
 def main() -> int:
+    _init_saved_model()
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
             continue
+        cmd = ""
         try:
             req = json.loads(line)
-            cmd = req.get("cmd", "")
+            cmd = str(req.get("cmd", ""))
             if cmd == "heartbeat":
                 resp = _handle_heartbeat()
             elif cmd == "set_model":
@@ -520,18 +664,22 @@ def main() -> int:
                 resp = _handle_memory_add(req.get("text", ""))
             elif cmd == "memory_forget":
                 resp = _handle_memory_forget(req.get("id", -1))
+            elif cmd == "get_history":
+                resp = _handle_get_history()
             elif cmd == "clear_chat":
                 resp = _handle_clear_chat()
             elif cmd == "chat":
                 resp = _handle_chat(req.get("text", ""))
             elif cmd == "quit":
+                _stop_speaking()
                 print(json.dumps({"ok": True, "cmd": "quit"}), flush=True)
                 return 0
             else:
-                resp = {"ok": False, "error": f"Unknown cmd: {cmd}"}
+                resp = {"ok": False, "cmd": cmd, "error": f"Unknown cmd: {cmd}"}
         except Exception as exc:
-            resp = {"ok": False, "error": str(exc)}
+            resp = {"ok": False, "cmd": cmd, "error": str(exc)}
         print(json.dumps(resp, ensure_ascii=False), flush=True)
+    _stop_speaking()
     return 0
 
 

@@ -63,6 +63,7 @@ public:
 
     Q_INVOKABLE void sendChat(const QString &text) {
         if (text.trimmed().isEmpty()) return;
+        m_busy = true;
         sendJson(QJsonObject{{"cmd", "chat"}, {"text", text}});
     }
 
@@ -96,6 +97,8 @@ public:
     }
 
     void sample() override {
+        if (m_busy)
+            return;
         if (m_proc.state() == QProcess::NotRunning)
             startBridge();
         sendJson(QJsonObject{{"cmd", "heartbeat"}});
@@ -104,6 +107,7 @@ public:
 signals:
     void stateChanged();
     void replyReceived(const QString &reply);
+    void historyLoaded(const QVariantList &messages);
     void termStarted(const QString &task);
     void termLine(const QString &line);
     void termFinished();
@@ -118,11 +122,18 @@ private:
         env.remove("https_proxy");
         env.remove("HTTP_PROXY");
         env.remove("HTTPS_PROXY");
-        if (!env.contains("WREN_OLLAMA_MODEL"))
-            env.insert("WREN_OLLAMA_MODEL", "gemma4:e4b-it-qat");
         m_proc.setProcessEnvironment(env);
         connect(&m_proc, &QProcess::readyReadStandardOutput, this, &WrenModel::onStdout, Qt::UniqueConnection);
+        connect(&m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                this, [this](int, QProcess::ExitStatus) {
+                    if (m_busy) {
+                        m_busy = false;
+                        m_lastReply = tr("[Error] Wren bridge exited unexpectedly.");
+                        emit replyReceived(m_lastReply);
+                    }
+                }, Qt::UniqueConnection);
         m_proc.start(py, {script});
+        sendJson(QJsonObject{{"cmd", "get_history"}});
     }
 
     void sendJson(const QJsonObject &obj) {
@@ -158,8 +169,21 @@ private:
             emit termFinished();
             return;
         }
+        if (cmd == "history") {
+            emit historyLoaded(o.value("messages").toArray().toVariantList());
+            return;
+        }
         if (cmd == "chat") {
-            m_lastReply = o.value("reply").toString();
+            m_busy = false;
+            QString reply = o.value("reply").toString();
+            if (!o.value("ok").toBool() || reply.isEmpty()) {
+                const QString err = o.value("error").toString();
+                if (!err.isEmpty())
+                    reply = tr("[Error] %1").arg(err);
+                else if (reply.isEmpty())
+                    reply = tr("[Error] Empty response from Wren.");
+            }
+            m_lastReply = reply;
             m_lastChatMs = o.value("latency_ms").toDouble();
             emit replyReceived(m_lastReply);
             return;
@@ -288,6 +312,7 @@ private:
     QVariantList m_memoriesList;
     QString m_lastReply;
     double m_lastChatMs = 0.0;
+    bool m_busy = false;
     int m_step = 0;
     QVector<double> m_health;
     QVector<double> m_latHistory;

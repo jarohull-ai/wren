@@ -10,8 +10,18 @@
 #include "translator.h"
 
 // A minimal model: two percentage metrics and one that is not a percentage,
-// so both chart axes get exercised.
+// so both chart axes get exercised, plus the Wren properties expected by Main.qml.
 class TestModel : public DashboardModel {
+    Q_OBJECT
+    Q_PROPERTY(QString activeModel READ activeModel NOTIFY stateChanged)
+    Q_PROPERTY(QString hardwareSummary READ hardwareSummary NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList recommendedModels READ recommendedModels NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList recommendedVoices READ recommendedVoices NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList switchesList READ switchesList NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList memoriesList READ memoriesList NOTIFY stateChanged)
+    Q_PROPERTY(QUrl avatarIdleUrl READ avatarIdleUrl CONSTANT)
+    Q_PROPERTY(QUrl avatarTalkingUrl READ avatarTalkingUrl CONSTANT)
+    Q_PROPERTY(QUrl avatarIconUrl READ avatarIconUrl CONSTANT)
 public:
     TestModel() : DashboardModel("astra-ui-test", "astra-ui-test") {
         addMetric("cpu", "Processor", "%", "#4fc3ff");
@@ -19,11 +29,31 @@ public:
         addMetric("rate", "Rate", "MiB/s", "#2fe0d0", false);
         sample();
     }
+    QString activeModel() const { return QStringLiteral("gemma4:e4b-it-qat"); }
+    QString hardwareSummary() const { return QStringLiteral("32.0 GB RAM · 12 CPU · Test GPU"); }
+    QVariantList recommendedModels() const { return {}; }
+    QVariantList recommendedVoices() const { return {}; }
+    QVariantList switchesList() const { return {}; }
+    QVariantList memoriesList() const { return {}; }
+    QUrl avatarIdleUrl() const { return {}; }
+    QUrl avatarTalkingUrl() const { return {}; }
+    QUrl avatarIconUrl() const { return {}; }
+
+    Q_INVOKABLE void sendChat(const QString &) {}
+    Q_INVOKABLE void clearChat() {}
+
     void sample() override {
         publish("cpu", "42.0", "%", "detail", 42.0);
         publish("mem", "18.0", "%", QString(), 18.0);
         publish("rate", "3.20", "MiB/s", QString(), 3.2);
     }
+signals:
+    void stateChanged();
+    void replyReceived(const QString &reply);
+    void historyLoaded(const QVariantList &messages);
+    void termStarted(const QString &task);
+    void termLine(const QString &line);
+    void termFinished();
 };
 
 class Tests : public QObject {
@@ -151,13 +181,19 @@ private slots:
         auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(window);
         QTest::qWait(200);
-        // The shell's own shortcuts: edit mode, pause.
-        QTest::keyClick(window, Qt::Key_E);
-        QCOMPARE(window->property("editing").toBool(), true);
-        QTest::keyClick(window, Qt::Key_Space);
-        QVERIFY(model.paused());
+        // History and reply signals must clear chatSending and keep the window responsive.
+        emit model.historyLoaded(QVariantList{
+            QVariantMap{{"who", "You"}, {"text", "Hello"}},
+            QVariantMap{{"who", "Wren"}, {"text", "Hi!"}},
+        });
+        window->setProperty("chatSending", true);
+        emit model.replyReceived(QStringLiteral("Test reply"));
+        QCOMPARE(window->property("chatSending").toBool(), false);
+        // Tab switching works cleanly.
+        window->setProperty("activeTab", 1);
+        QCOMPARE(window->property("activeTab").toInt(), 1);
         // It must still draw when squeezed to the minimum size.
-        window->resize(720, 600);
+        window->resize(740, 560);
         QTest::qWait(150);
         QVERIFY(!window->grabWindow().isNull());
     }

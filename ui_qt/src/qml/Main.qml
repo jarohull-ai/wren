@@ -34,6 +34,16 @@ ApplicationWindow {
     Connections {
         target: feed
         function onChanged() { win.revision++ }
+        function onHistoryLoaded(messages) {
+            if (chatLog.count > 0 || !messages) return
+            for (var i = 0; i < messages.length; ++i) {
+                var m = messages[i]
+                if (m && m.who && m.text)
+                    chatLog.append({ who: String(m.who), text: String(m.text) })
+            }
+            if (chatLog.count > 0)
+                chatList.positionViewAtEnd()
+        }
         function onReplyReceived(reply) {
             chatSending = false
             chatLog.append({ who: "Wren", text: reply })
