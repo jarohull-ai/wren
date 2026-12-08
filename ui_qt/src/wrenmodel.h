@@ -16,6 +16,11 @@ class WrenModel : public DashboardModel {
     Q_OBJECT
     Q_PROPERTY(QString activeModel READ activeModel NOTIFY stateChanged)
     Q_PROPERTY(QStringList availableModels READ availableModels NOTIFY stateChanged)
+    Q_PROPERTY(QString hardwareSummary READ hardwareSummary NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList recommendedModels READ recommendedModels NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList recommendedVoices READ recommendedVoices NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList switchesList READ switchesList NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList memoriesList READ memoriesList NOTIFY stateChanged)
     Q_PROPERTY(QString lastReply READ lastReply NOTIFY replyReceived)
 public:
     explicit WrenModel(const QString &wrenRoot, QObject *parent = nullptr)
@@ -25,15 +30,8 @@ public:
         setTitle("W R E N");
         setSubtitle("Linux Glass UI / Ollama Heartbeat");
         setHeading("Wren Command Center");
-        setTagline("Live model heartbeat, forever memory, and switches over local stdio.");
+        setTagline("Local AI companion · stdio bridge · UMBRA-style hardware model selector.");
         setFooter("WREN STDIO BRIDGE  /  0.5 Hz");
-
-        addMetric("latency", tr("Model heartbeat"), "ms", "#4fc3ff");
-        addMetric("ram", tr("System RAM"), "%", "#2fe0d0");
-        addMetric("memories", tr("Forever memory"), "facts", "#6be38b");
-        addMetric("models", tr("Ollama models"), "local", "#b18cff");
-        addMetric("switches", tr("Active switches"), "on", "#ff9f43");
-        addMetric("chat_ms", tr("Last reply"), "ms", "#ff6fae");
 
         startBridge();
         start(2000);
@@ -49,6 +47,11 @@ public:
 
     QString activeModel() const { return m_activeModel; }
     QStringList availableModels() const { return m_models; }
+    QString hardwareSummary() const { return m_hardwareSummary; }
+    QVariantList recommendedModels() const { return m_recModels; }
+    QVariantList recommendedVoices() const { return m_recVoices; }
+    QVariantList switchesList() const { return m_switchesList; }
+    QVariantList memoriesList() const { return m_memoriesList; }
     QString lastReply() const { return m_lastReply; }
 
     Q_INVOKABLE void sendChat(const QString &text) {
@@ -115,8 +118,6 @@ private:
         if (cmd == "chat") {
             m_lastReply = o.value("reply").toString();
             m_lastChatMs = o.value("latency_ms").toDouble();
-            publish("chat_ms", QString::number(m_lastChatMs, 'f', 0), "ms",
-                    m_activeModel, m_lastChatMs);
             emit replyReceived(m_lastReply);
             return;
         }
@@ -127,36 +128,52 @@ private:
         const double latency = o.value("ollama_latency_ms").toDouble();
         const double ramPct = o.value("ram_used_pct").toDouble();
         const double ramTotal = o.value("ram_total_gb").toDouble();
+        const int cores = o.value("cpu_cores").toInt();
+        const QString gpu = o.value("gpu").toString();
         const int memCount = o.value("memory_count").toInt();
         m_activeModel = o.value("active_model").toString();
+        m_hardwareSummary = QString("%1 GB RAM · %2 CPU · %3")
+                                .arg(ramTotal, 0, 'f', 1)
+                                .arg(cores)
+                                .arg(gpu);
 
         m_models.clear();
         for (const QJsonValue &v : o.value("models").toArray())
             m_models.append(v.toString());
 
-        int swOn = 0;
+        m_recModels = o.value("recommended_models").toArray().toVariantList();
+        m_recVoices = o.value("recommended_voices").toArray().toVariantList();
+        m_memoriesList = o.value("memories").toArray().toVariantList();
+
+        m_switchesList.clear();
         const QJsonObject sw = o.value("switches").toObject();
-        for (auto it = sw.begin(); it != sw.end(); ++it)
-            if (it.value().isBool() && it.value().toBool()) ++swOn;
+        const QList<QPair<QString, QString>> orderedSwitches = {
+            {"master", tr("Master switch (tools & brain)")},
+            {"tools", tr("Tools enabled")},
+            {"memory_write", tr("Memory write")},
+            {"memory_recall", tr("Memory recall")},
+            {"voice", tr("Voice (TTS / STT)")},
+            {"duplex_listening", tr("Duplex listening")},
+            {"handsfree", tr("Hands-free mode")},
+            {"screen", tr("Screen vision (OCR)")},
+            {"camera", tr("Camera vision")},
+            {"look_and_talk", tr("Look and talk")},
+            {"network", tr("Network access")},
+        };
+        for (const auto &pair : orderedSwitches) {
+            const bool val = sw.contains(pair.first) ? sw.value(pair.first).toBool() : false;
+            m_switchesList.push_back(QVariantMap{
+                {"key", pair.first},
+                {"label", pair.second},
+                {"value", val},
+            });
+        }
 
         const double health = ollamaOk ? 100.0 : 25.0;
         m_health.push_back(health);
         m_latHistory.push_back(latency);
         while (m_health.size() > 90) m_health.removeFirst();
         while (m_latHistory.size() > 90) m_latHistory.removeFirst();
-
-        publish("latency", QString::number(latency, 'f', 1), "ms",
-                ollamaOk ? m_activeModel : tr("Ollama offline"), latency);
-        publish("ram", QString::number(ramPct, 'f', 1), "%",
-                tr("%1 GB total").arg(ramTotal, 0, 'f', 1), ramPct);
-        publish("memories", QString::number(memCount), "facts",
-                tr("self/memories.json"), memCount);
-        publish("models", QString::number(m_models.size()), "local",
-                m_activeModel.isEmpty() ? tr("no model") : m_activeModel, m_models.size());
-        publish("switches", QString::number(swOn), "on",
-                tr("self/switches.json"), swOn);
-        publish("chat_ms", QString::number(m_lastChatMs, 'f', 0), "ms",
-                tr("last reply"), m_lastChatMs);
 
         const QString state = ollamaOk ? "healthy" : "critical";
         setStrip(QVariantMap{
@@ -176,7 +193,7 @@ private:
                  QVariantMap{{"k", "MEMORY"}, {"v", QString::number(memCount)}, {"u", "facts"}},
                  QVariantMap{{"k", "MODELS"}, {"v", QString::number(m_models.size())}, {"u", ""}},
              }},
-            {"note", tr("Model: %1 · %2 local models available").arg(m_activeModel).arg(m_models.size())},
+            {"note", tr("Model: %1 · %2 local models · %3").arg(m_activeModel).arg(m_models.size()).arg(m_hardwareSummary)},
             {"noteTone", ollamaOk ? "idle" : "danger"},
             {"series", varianted(m_health)},
             {"seriesMax", 100},
@@ -207,7 +224,12 @@ private:
     QProcess m_proc;
     QByteArray m_buf;
     QString m_activeModel;
+    QString m_hardwareSummary;
     QStringList m_models;
+    QVariantList m_recModels;
+    QVariantList m_recVoices;
+    QVariantList m_switchesList;
+    QVariantList m_memoriesList;
     QString m_lastReply;
     double m_lastChatMs = 0.0;
     int m_step = 0;
