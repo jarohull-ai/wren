@@ -24,7 +24,9 @@ from tools import brain, ollama  # noqa: E402
 
 SWITCHES_PATH = BASE / "self" / "switches.json"
 MEMORIES_PATH = BASE / "self" / "memories.json"
+HEARTBEAT_PATH = BASE / "self" / "system_heartbeat.json"
 VOICES_DIR = BASE / "voices"
+_PREV_CPU = None
 
 # Curated LLM & TTS catalog for UMBRA/Hermes-style hardware-matched recommendations.
 LLM_CATALOG = [
@@ -111,6 +113,38 @@ def _ram_used_pct() -> float:
     except Exception:
         pass
     return 0.0
+
+
+def _cpu_pct() -> float:
+    global _PREV_CPU
+    try:
+        with open("/proc/stat", encoding="utf-8") as fh:
+            parts = fh.readline().split()[1:8]
+        vals = [int(x) for x in parts]
+        idle = vals[3] + vals[4]
+        total = sum(vals)
+        prev = _PREV_CPU
+        _PREV_CPU = (total, idle)
+        if prev is not None and total > prev[0]:
+            dt = total - prev[0]
+            di = idle - prev[1]
+            return round(((dt - di) / dt) * 100.0, 1)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _battery_pct() -> int:
+    try:
+        ps = Path("/sys/class/power_supply")
+        if ps.exists():
+            for bat in sorted(ps.glob("BAT*")):
+                cap = bat / "capacity"
+                if cap.exists():
+                    return int(cap.read_text(encoding="utf-8").strip())
+    except Exception:
+        pass
+    return -1
 
 
 def _fit_badge(need_ram: float, total_ram: float) -> str:
@@ -217,10 +251,23 @@ def _handle_heartbeat() -> dict:
     route = brain.route("chat")
     active = route.get("model") or ""
     ram_total = _ram_gb()
+    ram_pct = _ram_used_pct()
+    cpu_pct = _cpu_pct()
+    bat_pct = _battery_pct()
+    alerts = []
+    if not ping.get("ok"):
+        alerts.append("Ollama offline")
+    if ram_pct >= 85.0:
+        alerts.append(f"High RAM ({ram_pct:.0f}%)")
+    if cpu_pct >= 90.0:
+        alerts.append(f"High CPU ({cpu_pct:.0f}%)")
+    if 0 <= bat_pct <= 15:
+        alerts.append(f"Low battery ({bat_pct}%)")
+
     sw = _read_switches()
     memories = _read_live_memories(50)
     rec_llms, rec_voices = _build_recommendations(models, ram_total, active)
-    return {
+    hb = {
         "ok": True,
         "cmd": "heartbeat",
         "ts": time.time(),
@@ -230,7 +277,10 @@ def _handle_heartbeat() -> dict:
         "backend": route.get("backend") or "llama",
         "models": models,
         "ram_total_gb": ram_total,
-        "ram_used_pct": _ram_used_pct(),
+        "ram_used_pct": ram_pct,
+        "cpu_pct": cpu_pct,
+        "battery_pct": bat_pct,
+        "alerts": alerts,
         "gpu": _detect_gpu(),
         "cpu_cores": os.cpu_count() or 0,
         "memory_count": len(memories),
@@ -239,6 +289,22 @@ def _handle_heartbeat() -> dict:
         "recommended_models": rec_llms,
         "recommended_voices": rec_voices,
     }
+    try:
+        HEARTBEAT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        HEARTBEAT_PATH.write_text(json.dumps({
+            "ts": hb["ts"],
+            "active_model": active,
+            "ollama_ok": hb["ollama_ok"],
+            "ollama_latency_ms": latency_ms,
+            "cpu_pct": cpu_pct,
+            "ram_used_pct": ram_pct,
+            "ram_total_gb": ram_total,
+            "battery_pct": bat_pct,
+            "alerts": alerts,
+        }, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+    return hb
 
 
 def _handle_set_model(model: str) -> dict:
@@ -273,10 +339,28 @@ def _handle_test_voice(voice: str) -> dict:
     return {"ok": True, "cmd": "test_voice", "voice": vid}
 
 
+def _heartbeat_context_line() -> str:
+    try:
+        if HEARTBEAT_PATH.exists():
+            d = json.loads(HEARTBEAT_PATH.read_text(encoding="utf-8"))
+            bat = f"{d['battery_pct']}%" if d.get("battery_pct", -1) >= 0 else "AC"
+            al = ", ".join(d.get("alerts") or []) or "none"
+            return (
+                f"[Live system heartbeat: CPU {d.get('cpu_pct', 0)}%, "
+                f"RAM {d.get('ram_used_pct', 0)}% of {d.get('ram_total_gb', 0)}GB, "
+                f"Battery {bat}, Model {d.get('active_model') or 'none'} "
+                f"({d.get('ollama_latency_ms', 0)}ms), Alerts: {al}]\n"
+            )
+    except Exception:
+        pass
+    return ""
+
+
 def _handle_chat(text: str) -> dict:
     from gui import chat as gui_chat
     t0 = time.monotonic()
-    res = gui_chat.chat_turn(text)
+    ctx = _heartbeat_context_line()
+    res = gui_chat.chat_turn(ctx + text if ctx else text)
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
     reply = res.get("reply") or ""
     if reply and _read_switches().get("voice", False):

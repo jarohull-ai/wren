@@ -143,6 +143,11 @@ private:
         const double latency = o.value("ollama_latency_ms").toDouble();
         const double ramPct = o.value("ram_used_pct").toDouble();
         const double ramTotal = o.value("ram_total_gb").toDouble();
+        const double cpuPct = o.value("cpu_pct").toDouble();
+        const int batPct = o.value("battery_pct").toInt(-1);
+        QStringList alerts;
+        for (const QJsonValue &av : o.value("alerts").toArray())
+            alerts.append(av.toString());
         const int cores = o.value("cpu_cores").toInt();
         const QString gpu = o.value("gpu").toString();
         const int memCount = o.value("memory_count").toInt();
@@ -184,13 +189,22 @@ private:
             });
         }
 
-        const double health = ollamaOk ? 100.0 : 25.0;
+        const bool hasAlerts = !alerts.isEmpty();
+        const double health = !ollamaOk ? 25.0 : (hasAlerts ? 72.0 : 100.0);
         m_health.push_back(health);
         m_latHistory.push_back(latency);
         while (m_health.size() > 90) m_health.removeFirst();
         while (m_latHistory.size() > 90) m_latHistory.removeFirst();
 
-        const QString state = ollamaOk ? "healthy" : "critical";
+        const QString state = !ollamaOk ? "critical" : (hasAlerts ? "degraded" : "healthy");
+        QVariantList stripMetrics = {
+            QVariantMap{{"k", "CPU"}, {"v", QString::number(cpuPct, 'f', 0)}, {"u", "%"}},
+            QVariantMap{{"k", "RAM"}, {"v", QString::number(ramPct, 'f', 0)}, {"u", "%"}},
+            QVariantMap{{"k", "HEARTBEAT"}, {"v", QString::number(latency, 'f', 1)}, {"u", "ms"}},
+            batPct >= 0
+                ? QVariantMap{{"k", "BATTERY"}, {"v", QString::number(batPct)}, {"u", "%"}}
+                : QVariantMap{{"k", "MEMORY"}, {"v", QString::number(memCount)}, {"u", "facts"}},
+        };
         setStrip(QVariantMap{
             {"ready", true},
             {"glyph", "W"},
@@ -199,17 +213,15 @@ private:
             {"score", health},
             {"scoreSuffix", "/100"},
             {"state", state},
-            {"stateLabel", ollamaOk ? tr("ONLINE") : tr("OFFLINE")},
-            {"statusDetail", ollamaOk ? tr("Local Ollama responding · stdio bridge active")
-                                      : tr("Ollama not reachable on 127.0.0.1:11434")},
-            {"metrics", QVariantList{
-                 QVariantMap{{"k", "HEARTBEAT"}, {"v", QString::number(latency, 'f', 1)}, {"u", "ms"}},
-                 QVariantMap{{"k", "RAM"}, {"v", QString::number(ramPct, 'f', 0)}, {"u", "%"}},
-                 QVariantMap{{"k", "MEMORY"}, {"v", QString::number(memCount)}, {"u", "facts"}},
-                 QVariantMap{{"k", "MODELS"}, {"v", QString::number(m_models.size())}, {"u", ""}},
-             }},
-            {"note", tr("Model: %1 · %2 local models · %3").arg(m_activeModel).arg(m_models.size()).arg(m_hardwareSummary)},
-            {"noteTone", ollamaOk ? "idle" : "danger"},
+            {"stateLabel", !ollamaOk ? tr("OFFLINE") : (hasAlerts ? tr("WATCH") : tr("ONLINE"))},
+            {"statusDetail", !ollamaOk ? tr("Ollama not reachable on 127.0.0.1:11434")
+                             : hasAlerts ? alerts.join(" · ")
+                             : tr("Local Ollama responding · Wren monitoring live heartbeat")},
+            {"metrics", stripMetrics},
+            {"note", hasAlerts
+                         ? tr("ALERT: %1").arg(alerts.join(" · "))
+                         : tr("Model: %1 · %2 local models · %3").arg(m_activeModel).arg(m_models.size()).arg(m_hardwareSummary)},
+            {"noteTone", !ollamaOk ? "danger" : (hasAlerts ? "warning" : "idle")},
             {"series", varianted(m_health)},
             {"seriesMax", 100},
             {"seriesColor", "#6be38b"},
