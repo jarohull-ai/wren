@@ -26,7 +26,10 @@ class WrenModel : public DashboardModel {
     Q_PROPERTY(QString lastReply READ lastReply NOTIFY replyReceived)
     Q_PROPERTY(QUrl avatarIdleUrl READ avatarIdleUrl CONSTANT)
     Q_PROPERTY(QUrl avatarTalkingUrl READ avatarTalkingUrl CONSTANT)
+    Q_PROPERTY(QUrl avatarAlertUrl READ avatarAlertUrl CONSTANT)
+    Q_PROPERTY(QUrl avatarSleepUrl READ avatarSleepUrl CONSTANT)
     Q_PROPERTY(QUrl avatarIconUrl READ avatarIconUrl CONSTANT)
+    Q_PROPERTY(bool hasAlerts READ hasAlerts NOTIFY stateChanged)
 public:
     explicit WrenModel(const QString &wrenRoot, QObject *parent = nullptr)
         : DashboardModel("wren-qt", "wren-qt", 90, parent),
@@ -61,7 +64,10 @@ public:
     QString lastReply() const { return m_lastReply; }
     QUrl avatarIdleUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_idle.gif")); }
     QUrl avatarTalkingUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_talking.gif")); }
+    QUrl avatarAlertUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_alert.gif")); }
+    QUrl avatarSleepUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_sleep.gif")); }
     QUrl avatarIconUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/wren_icon.png")); }
+    bool hasAlerts() const { return m_hasAlerts; }
 
     Q_INVOKABLE void sendChat(const QString &text) {
         if (text.trimmed().isEmpty()) return;
@@ -260,6 +266,7 @@ private:
         }
 
         const bool hasAlerts = !alerts.isEmpty();
+        m_hasAlerts = hasAlerts || !ollamaOk;
         const double health = !ollamaOk ? 25.0 : (hasAlerts ? 72.0 : 100.0);
         m_health.push_back(health);
         m_latHistory.push_back(latency);
@@ -332,6 +339,7 @@ private:
     QString m_lastReply;
     double m_lastChatMs = 0.0;
     bool m_busy = false;
+    bool m_hasAlerts = false;
     int m_step = 0;
     QVector<double> m_health;
     QVector<double> m_latHistory;
