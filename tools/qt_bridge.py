@@ -343,10 +343,11 @@ def _heartbeat_context_line() -> str:
     try:
         if HEARTBEAT_PATH.exists():
             d = json.loads(HEARTBEAT_PATH.read_text(encoding="utf-8"))
+            now_str = time.strftime("%Y-%m-%d %H:%M (%A)")
             bat = f"{d['battery_pct']}%" if d.get("battery_pct", -1) >= 0 else "AC"
             al = ", ".join(d.get("alerts") or []) or "none"
             return (
-                f"[Live system heartbeat: CPU {d.get('cpu_pct', 0)}%, "
+                f"[Live system heartbeat: Time {now_str}, CPU {d.get('cpu_pct', 0)}%, "
                 f"RAM {d.get('ram_used_pct', 0)}% of {d.get('ram_total_gb', 0)}GB, "
                 f"Battery {bat}, Model {d.get('active_model') or 'none'} "
                 f"({d.get('ollama_latency_ms', 0)}ms), Alerts: {al}]\n"
