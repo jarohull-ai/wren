@@ -74,15 +74,12 @@ ApplicationWindow {
             // Top bar
             RowLayout {
                 Layout.fillWidth: true; spacing: 14
-                Rectangle {
-                    width: 44; height: 44; radius: 12; color: "#050c12"; border.color: win.accent; clip: true
-                    Image {
-                        anchors.fill: parent
-                        anchors.margins: 1
-                        source: feed.avatarIconUrl
-                        fillMode: Image.PreserveAspectCrop
-                        smooth: true
-                    }
+                Image {
+                    Layout.preferredWidth: 50
+                    Layout.preferredHeight: 50
+                    source: feed.avatarIconUrl
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
                 }
                 ColumnLayout {
                     spacing: 1
