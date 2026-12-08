@@ -8,6 +8,8 @@ vendor/ms-playwright/
 __pycache__/
 *.pyc
 .pytest_cache/
+.venv/
+ui_qt/build/
 *.egg-info/
 self/*
 !self/.gitkeep
