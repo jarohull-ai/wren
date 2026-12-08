@@ -345,6 +345,16 @@ def _handle_memory_forget(mem_id: int) -> dict:
     return _handle_heartbeat()
 
 
+def _handle_clear_chat() -> dict:
+    ch = BASE / "self" / "chat_history.json"
+    try:
+        if ch.exists():
+            ch.write_text("[]\n", encoding="utf-8")
+    except Exception:
+        pass
+    return {"ok": True, "cmd": "clear_chat"}
+
+
 def _handle_set_voice(voice: str) -> dict:
     sw = _read_switches()
     sw["tts_voice"] = str(voice or DEFAULT_VOICE)
@@ -479,6 +489,8 @@ def main() -> int:
                 resp = _handle_memory_add(req.get("text", ""))
             elif cmd == "memory_forget":
                 resp = _handle_memory_forget(req.get("id", -1))
+            elif cmd == "clear_chat":
+                resp = _handle_clear_chat()
             elif cmd == "chat":
                 resp = _handle_chat(req.get("text", ""))
             elif cmd == "quit":

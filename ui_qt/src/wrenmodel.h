@@ -91,6 +91,10 @@ public:
         sendJson(QJsonObject{{"cmd", "memory_forget"}, {"id", id}});
     }
 
+    Q_INVOKABLE void clearChat() {
+        sendJson(QJsonObject{{"cmd", "clear_chat"}});
+    }
+
     void sample() override {
         if (m_proc.state() == QProcess::NotRunning)
             startBridge();

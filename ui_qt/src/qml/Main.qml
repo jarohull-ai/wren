@@ -282,6 +282,16 @@ ApplicationWindow {
                                     feed.sendChat(t)
                                 }
                             }
+                            ToolButton {
+                                text: "\u232B"
+                                font.pixelSize: 16
+                                enabled: !chatSending && chatLog.count > 0
+                                onClicked: {
+                                    chatLog.clear()
+                                    feed.clearChat()
+                                }
+                                ToolTip.text: qsTr("Wyczyść czat (pamięć zostaje)"); ToolTip.visible: hovered
+                            }
                         }
                         }
 
