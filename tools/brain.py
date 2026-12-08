@@ -2048,6 +2048,11 @@ def generate(task, prompt, models_dir=None, max_tokens=None,
     b = switch_block()
     if b:
         return {"ok": False, "error": b, "route": None}
+    if backend == "llama" and ollama_model is None and grammar is None:
+        env_ollama = os.environ.get("WREN_OLLAMA_MODEL", "").strip()
+        if env_ollama:
+            backend = "ollama"
+            ollama_model = env_ollama
     if backend not in ("llama", "ollama", "gpt4all"):
         return {"ok": False, "error": f"Unknown backend {backend!r} "
                                        f"(llama, ollama, or gpt4all).",
