@@ -146,6 +146,11 @@ ApplicationWindow {
                     font.pixelSize: 14; visible: win.width > 980
                 }
                 ToolButton {
+                    text: "?"; font.pixelSize: 19; font.weight: Font.DemiBold
+                    onClicked: helpPopup.open()
+                    ToolTip.text: qsTr("Commands & Help"); ToolTip.visible: hovered
+                }
+                ToolButton {
                     text: "\u2699"; font.pixelSize: 21; onClicked: settingsDrawer.open()
                     ToolTip.text: qsTr("Appearance and settings"); ToolTip.visible: hovered
                 }
@@ -755,6 +760,75 @@ ApplicationWindow {
             Slider { Layout.fillWidth: true; from: .45; to: .98; value: feed.glass; onMoved: feed.glass = value }
             Item { Layout.fillHeight: true }
             Button { text: qsTr("Close"); onClicked: settingsDrawer.close() }
+        }
+    }
+
+    Popup {
+        id: helpPopup
+        anchors.centerIn: parent
+        width: 520
+        modal: true
+        padding: 22
+        background: Rectangle {
+            radius: 16
+            color: "#0b161d"
+            border.color: win.accent
+        }
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: qsTr("Wren Commands & Shortcuts"); color: "#eff9ff"; font.pixelSize: 18; font.weight: Font.DemiBold }
+                Item { Layout.fillWidth: true }
+                ToolButton { text: "\u00D7"; font.pixelSize: 18; onClicked: helpPopup.close() }
+            }
+            Text {
+                text: qsTr("Click any command to insert it into the chat box:")
+                color: "#8eaab5"; font.pixelSize: 12
+            }
+            Repeater {
+                model: [
+                    { cmd: "/do check disk usage with df -h", desc: "Run a Linux terminal task via Goose (needs Goose hands ON)" },
+                    { cmd: "/do git status && git log -5 --oneline", desc: "Inspect git repo status and recent commits" },
+                    { cmd: "Remember that ", desc: "Save a permanent fact to Forever Memory" },
+                    { cmd: "Forget ", desc: "Remove a topic from Forever Memory" },
+                    { cmd: "Calculate 24 * 60 * 7", desc: "Exact deterministic math (no hallucination)" },
+                    { cmd: "What time is it and how is my system doing?", desc: "Read live WREN HEARTBEAT (CPU, RAM, disk, time)" }
+                ]
+                Rectangle {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    implicitHeight: cmdRow.implicitHeight + 14
+                    radius: 10
+                    color: cmdMouse.containsMouse ? Qt.rgba(.08, .22, .24, .85) : Qt.rgba(.04, .09, .13, .8)
+                    border.color: cmdMouse.containsMouse ? win.accent : "#25414a"
+                    ColumnLayout {
+                        id: cmdRow
+                        anchors.fill: parent; anchors.margins: 8; spacing: 2
+                        Text { text: modelData.cmd; color: win.accent; font.family: "monospace"; font.pixelSize: 12; font.weight: Font.DemiBold }
+                        Text { text: modelData.desc; color: "#b9d0d9"; font.pixelSize: 11; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                    }
+                    MouseArea {
+                        id: cmdMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            win.activeTab = 0
+                            chatInput.text = modelData.cmd
+                            chatInput.forceActiveFocus()
+                            chatInput.cursorPosition = chatInput.text.length
+                            helpPopup.close()
+                        }
+                    }
+                }
+            }
+            Rectangle { Layout.fillWidth: true; height: 1; color: "#25414a"; Layout.topMargin: 4 }
+            Text {
+                text: qsTr("Enter: send  ·  Shift+Enter: new line  ·  Click avatar: Standby/Online  ·  Ctrl+Q: quit")
+                color: "#7898a5"; font.pixelSize: 11; wrapMode: Text.WordWrap; Layout.fillWidth: true
+            }
         }
     }
 }
