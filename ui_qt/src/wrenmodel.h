@@ -24,6 +24,7 @@ class WrenModel : public DashboardModel {
     Q_PROPERTY(QVariantList memoriesList READ memoriesList NOTIFY stateChanged)
     Q_PROPERTY(QVariantList tasksList READ tasksList NOTIFY stateChanged)
     Q_PROPERTY(QString lastReply READ lastReply NOTIFY replyReceived)
+    Q_PROPERTY(QUrl avatarWelcomeUrl READ avatarWelcomeUrl CONSTANT)
     Q_PROPERTY(QUrl avatarIdleUrl READ avatarIdleUrl CONSTANT)
     Q_PROPERTY(QUrl avatarTalkingUrl READ avatarTalkingUrl CONSTANT)
     Q_PROPERTY(QUrl avatarAlertUrl READ avatarAlertUrl CONSTANT)
@@ -62,6 +63,7 @@ public:
     QVariantList memoriesList() const { return m_memoriesList; }
     QVariantList tasksList() const { return m_tasksList; }
     QString lastReply() const { return m_lastReply; }
+    QUrl avatarWelcomeUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_welcome.gif")); }
     QUrl avatarIdleUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_idle.gif")); }
     QUrl avatarTalkingUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_talking.gif")); }
     QUrl avatarAlertUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_alert.gif")); }

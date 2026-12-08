@@ -171,19 +171,21 @@ ApplicationWindow {
                     RowLayout {
                         spacing: 16
 
-                        // Left glass avatar panel (4 states: WORKING > ALERT > SLEEP > IDLE)
+                        // Left glass avatar panel (5 states: WELCOME full-body on start -> WORKING / ALERT / SLEEP / IDLE)
                         Rectangle {
                             id: avatarCard
+                            property bool welcomed: false
                             property bool sleeping: false
                             readonly property string avatarState:
                                 chatSending ? "working"
                                 : (feed.hasAlerts ? "alert"
-                                : (sleeping ? "sleep" : "idle"))
+                                : (!welcomed ? "welcome"
+                                : (sleeping ? "sleep" : "idle")))
 
                             Timer {
                                 id: sleepTimer
                                 interval: 180000 // 3 min inactivity -> standby sleep
-                                running: !chatSending && !avatarCard.sleeping
+                                running: !chatSending && avatarCard.welcomed && !avatarCard.sleeping
                                 repeat: false
                                 onTriggered: avatarCard.sleeping = true
                             }
@@ -192,6 +194,7 @@ ApplicationWindow {
                                 target: win
                                 function onChatSendingChanged() {
                                     if (win.chatSending) {
+                                        avatarCard.welcomed = true
                                         avatarCard.sleeping = false
                                         sleepTimer.stop()
                                     } else {
@@ -213,8 +216,9 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 source: avatarCard.avatarState === "working" ? feed.avatarTalkingUrl
                                         : (avatarCard.avatarState === "alert" ? feed.avatarAlertUrl
+                                        : (avatarCard.avatarState === "welcome" ? feed.avatarWelcomeUrl
                                         : (avatarCard.avatarState === "sleep" ? feed.avatarSleepUrl
-                                        : feed.avatarIdleUrl))
+                                        : feed.avatarIdleUrl)))
                                 fillMode: Image.PreserveAspectCrop
                                 playing: true
                                 cache: true
@@ -224,7 +228,11 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
-                                    avatarCard.sleeping = !avatarCard.sleeping
+                                    if (!avatarCard.welcomed) {
+                                        avatarCard.welcomed = true
+                                    } else {
+                                        avatarCard.sleeping = !avatarCard.sleeping
+                                    }
                                     if (!avatarCard.sleeping) sleepTimer.restart()
                                 }
                             }
@@ -237,8 +245,9 @@ ApplicationWindow {
                                     anchors.centerIn: parent
                                     text: avatarCard.avatarState === "working" ? qsTr("WREN · WORKING...")
                                           : (avatarCard.avatarState === "alert" ? qsTr("WREN · ALERT")
+                                          : (avatarCard.avatarState === "welcome" ? qsTr("WREN · READY")
                                           : (avatarCard.avatarState === "sleep" ? qsTr("WREN · STANDBY")
-                                          : qsTr("WREN · ONLINE")))
+                                          : qsTr("WREN · ONLINE"))))
                                     color: avatarCard.avatarState === "alert" ? "#ff9f43"
                                            : (avatarCard.avatarState === "working" ? win.accent
                                            : (avatarCard.avatarState === "sleep" ? "#678893" : "#9bb8c2"))
