@@ -287,14 +287,13 @@ ApplicationWindow {
 
                         // Right slide-out live terminal panel (auto-opens on /do, auto-closes when done)
                         Rectangle {
-                            Layout.preferredWidth: win.termOpen ? 410 : 0
+                            Layout.preferredWidth: 410
                             Layout.fillHeight: true
-                            visible: width > 2
+                            visible: win.termOpen
                             radius: 14
                             color: Qt.rgba(.015, .035, .055, .94)
                             border.color: win.accent
                             clip: true
-                            Behavior on Layout.preferredWidth { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
                             ColumnLayout {
                                 anchors.fill: parent
