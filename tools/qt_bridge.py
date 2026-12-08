@@ -46,6 +46,24 @@ TTS_CATALOG = [
 
 DEFAULT_VOICE = "pl-PL-ZofiaNeural"
 _SPEAK_PROC = None
+_LAST_NOTIFIED: dict[str, float] = {}
+
+
+def _notify_alerts(alerts: list[str]) -> None:
+    now = time.monotonic()
+    for msg in alerts:
+        prev = _LAST_NOTIFIED.get(msg, 0.0)
+        if now - prev < 300.0:
+            continue
+        _LAST_NOTIFIED[msg] = now
+        try:
+            subprocess.Popen(
+                ["notify-send", "-a", "Wren", "-u", "critical", "Wren Heartbeat Alert", msg],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
 
 _GPU_CACHE = None
 
@@ -263,6 +281,8 @@ def _handle_heartbeat() -> dict:
         alerts.append(f"High CPU ({cpu_pct:.0f}%)")
     if 0 <= bat_pct <= 15:
         alerts.append(f"Low battery ({bat_pct}%)")
+    if alerts:
+        _notify_alerts(alerts)
 
     sw = _read_switches()
     memories = _read_live_memories(50)
