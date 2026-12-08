@@ -291,7 +291,7 @@ ApplicationWindow {
                             Layout.fillHeight: true
                             visible: win.termOpen
                             radius: 14
-                            color: Qt.rgba(.015, .035, .055, .94)
+                            color: Qt.rgba(.03, .07, .10, feed.glass * 0.55)
                             border.color: win.accent
                             clip: true
 
