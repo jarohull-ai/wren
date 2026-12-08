@@ -170,6 +170,7 @@ private:
         const QList<QPair<QString, QString>> orderedSwitches = {
             {"master", tr("Master switch (tools & brain)")},
             {"tools", tr("Tools enabled")},
+            {"goose_hands", tr("Goose hands (terminal agent · /do)")},
             {"memory_write", tr("Memory write")},
             {"memory_recall", tr("Memory recall")},
             {"voice", tr("Voice (TTS / STT)")},

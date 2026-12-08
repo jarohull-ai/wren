@@ -357,7 +357,70 @@ def _heartbeat_context_line() -> str:
     return ""
 
 
+def _handle_goose_do(task_text: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("goose_hands", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Goose hands is OFF — enable 'Goose hands (terminal agent)' in the Switches tab first.",
+            "model": "goose",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    goose_bin = os.path.expanduser("~/.local/bin/goose")
+    if not os.path.exists(goose_bin):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Goose CLI not found at ~/.local/bin/goose.",
+            "model": "goose",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    t0 = time.monotonic()
+    log_path = "/tmp/wren-goose-last.log"
+    term_bin = "/usr/bin/alacritty" if os.path.exists("/usr/bin/alacritty") else "/usr/bin/xdg-terminal-exec"
+    script_path = "/tmp/wren-goose-task.sh"
+    Path(script_path).write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "\\033[1;36m=== WREN · GOOSE AGENT ===\\033[0m\\nTask: %s\\n\\n" "$1"\n'
+        f'"{goose_bin}" run --no-session --text "$1" 2>&1 | tee "{log_path}"\n'
+        'printf "\\n\\033[1;32m[Done — closing in 4s]\\033[0m\\n"\n'
+        "sleep 4\n",
+        encoding="utf-8",
+    )
+    os.chmod(script_path, 0o755)
+    if term_bin.endswith("alacritty"):
+        cmd = [term_bin, "--title", "Wren · Goose Agent", "-e", script_path, task_text]
+    else:
+        cmd = [term_bin, script_path, task_text]
+    subprocess.run(cmd, check=False)
+    dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    out = ""
+    try:
+        raw = Path(log_path).read_text(encoding="utf-8", errors="replace").strip()
+        lines = raw.splitlines()
+        out = "\n".join(lines[-25:]) if len(lines) > 25 else raw
+    except Exception:
+        out = "(Goose finished, no log captured)"
+    reply = f"[Goose terminal finished in {dt_ms / 1000.0:.1f}s]\n\n{out}"
+    if sw.get("voice", False):
+        _speak_async("Goose finished the terminal task.")
+    return {
+        "ok": True,
+        "cmd": "chat",
+        "reply": reply,
+        "model": "goose",
+        "rule_only": False,
+        "latency_ms": dt_ms,
+    }
+
+
 def _handle_chat(text: str) -> dict:
+    stripped = (text or "").strip()
+    if stripped.lower().startswith("/do "):
+        return _handle_goose_do(stripped[4:].strip())
     from gui import chat as gui_chat
     t0 = time.monotonic()
     ctx = _heartbeat_context_line()
