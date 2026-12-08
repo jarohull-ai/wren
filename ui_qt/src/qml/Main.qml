@@ -18,8 +18,18 @@ ApplicationWindow {
     property string clockText: ""
     property color accent: feed.accent
     property bool chatSending: false
+    property bool termOpen: false
+    property string termTask: ""
+    property string termBuffer: ""
 
     ListModel { id: chatLog }
+
+    Timer {
+        id: termAutoClose
+        interval: 2500
+        repeat: false
+        onTriggered: win.termOpen = false
+    }
 
     Connections {
         target: feed
@@ -28,6 +38,20 @@ ApplicationWindow {
             chatSending = false
             chatLog.append({ who: "Wren", text: reply })
             chatList.positionViewAtEnd()
+        }
+        function onTermStarted(task) {
+            termAutoClose.stop()
+            win.termTask = task
+            win.termBuffer = "$ goose run --text \"" + task + "\"\n"
+            win.termOpen = true
+        }
+        function onTermLine(line) {
+            win.termBuffer += line + "\n"
+            termFlick.contentY = Math.max(0, termOut.contentHeight - termFlick.height)
+        }
+        function onTermFinished() {
+            win.termBuffer += "\n[Done — closing panel...]\n"
+            termAutoClose.restart()
         }
     }
 
@@ -259,6 +283,58 @@ ApplicationWindow {
                                 }
                             }
                         }
+                        }
+
+                        // Right slide-out live terminal panel (auto-opens on /do, auto-closes when done)
+                        Rectangle {
+                            Layout.preferredWidth: win.termOpen ? 410 : 0
+                            Layout.fillHeight: true
+                            visible: width > 2
+                            radius: 14
+                            color: Qt.rgba(.015, .035, .055, .94)
+                            border.color: win.accent
+                            clip: true
+                            Behavior on Layout.preferredWidth { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                spacing: 8
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text {
+                                        text: qsTr("WREN · LIVE TERMINAL")
+                                        color: win.accent
+                                        font.pixelSize: 11; font.letterSpacing: 1.3; font.weight: Font.DemiBold
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    ToolButton {
+                                        text: "\u00D7"; font.pixelSize: 16
+                                        implicitWidth: 26; implicitHeight: 24
+                                        onClicked: win.termOpen = false
+                                    }
+                                }
+                                Rectangle { Layout.fillWidth: true; height: 1; color: "#25414a" }
+                                Flickable {
+                                    id: termFlick
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    contentWidth: width
+                                    contentHeight: termOut.contentHeight
+                                    clip: true
+                                    TextEdit {
+                                        id: termOut
+                                        width: termFlick.width
+                                        text: win.termBuffer
+                                        readOnly: true
+                                        selectByMouse: true
+                                        wrapMode: TextEdit.Wrap
+                                        color: "#b8e9f5"
+                                        font.family: "monospace"
+                                        font.pixelSize: 11
+                                    }
+                                }
+                            }
                         }
                     }
 

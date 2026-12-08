@@ -379,34 +379,31 @@ def _handle_goose_do(task_text: str) -> dict:
             "latency_ms": 0.0,
         }
     t0 = time.monotonic()
-    log_path = "/tmp/wren-goose-last.log"
-    term_bin = "/usr/bin/alacritty" if os.path.exists("/usr/bin/alacritty") else "/usr/bin/xdg-terminal-exec"
-    script_path = "/tmp/wren-goose-task.sh"
-    Path(script_path).write_text(
-        "#!/usr/bin/env bash\n"
-        f'printf "\\033[1;36m=== WREN · GOOSE AGENT ===\\033[0m\\nTask: %s\\n\\n" "$1"\n'
-        f'GOOSE_MODE=auto "{goose_bin}" run --no-session --text "$1" 2>&1 | tee "{log_path}"\n'
-        'printf "\\n\\033[1;32m[Done — closing in 4s]\\033[0m\\n"\n'
-        "sleep 4\n",
-        encoding="utf-8",
+    print(json.dumps({"ok": True, "cmd": "term_start", "task": task_text}, ensure_ascii=False), flush=True)
+    env = dict(os.environ)
+    env["GOOSE_MODE"] = "auto"
+    env["NO_COLOR"] = "1"
+    proc = subprocess.Popen(
+        [goose_bin, "run", "--no-session", "--text", task_text],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        env=env,
     )
-    os.chmod(script_path, 0o755)
-    if term_bin.endswith("alacritty"):
-        cmd = [term_bin, "--title", "Wren · Goose Agent", "-e", script_path, task_text]
-    else:
-        cmd = [term_bin, script_path, task_text]
-    subprocess.run(cmd, check=False)
+    collected = []
+    if proc.stdout is not None:
+        for line in proc.stdout:
+            clean = line.rstrip("\r\n")
+            collected.append(clean)
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": clean}, ensure_ascii=False), flush=True)
+    proc.wait()
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
-    out = ""
-    try:
-        raw = Path(log_path).read_text(encoding="utf-8", errors="replace").strip()
-        lines = raw.splitlines()
-        out = "\n".join(lines[-25:]) if len(lines) > 25 else raw
-    except Exception:
-        out = "(Goose finished, no log captured)"
-    reply = f"[Goose terminal finished in {dt_ms / 1000.0:.1f}s]\n\n{out}"
+    print(json.dumps({"ok": True, "cmd": "term_done", "exit_code": proc.returncode}, ensure_ascii=False), flush=True)
+    out = "\n".join(collected[-25:]) if len(collected) > 25 else "\n".join(collected)
+    reply = f"[Goose finished in {dt_ms / 1000.0:.1f}s]\n\n{out or '(no output)'}"
     if sw.get("voice", False):
-        _speak_async("Goose finished the terminal task.")
+        _speak_async("Done. I finished the terminal task.")
     return {
         "ok": True,
         "cmd": "chat",

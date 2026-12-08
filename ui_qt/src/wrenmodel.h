@@ -91,6 +91,9 @@ public:
 signals:
     void stateChanged();
     void replyReceived(const QString &reply);
+    void termStarted(const QString &task);
+    void termLine(const QString &line);
+    void termFinished();
 
 private:
     void startBridge() {
@@ -130,6 +133,18 @@ private:
 
     void handleResponse(const QJsonObject &o) {
         const QString cmd = o.value("cmd").toString();
+        if (cmd == "term_start") {
+            emit termStarted(o.value("task").toString());
+            return;
+        }
+        if (cmd == "term_line") {
+            emit termLine(o.value("line").toString());
+            return;
+        }
+        if (cmd == "term_done") {
+            emit termFinished();
+            return;
+        }
         if (cmd == "chat") {
             m_lastReply = o.value("reply").toString();
             m_lastChatMs = o.value("latency_ms").toDouble();
