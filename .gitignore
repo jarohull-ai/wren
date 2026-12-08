@@ -10,6 +10,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 ui_qt/build/
+ui_qt/assets/
 *.egg-info/
 self/*
 !self/.gitkeep

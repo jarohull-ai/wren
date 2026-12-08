@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -22,6 +23,8 @@ class WrenModel : public DashboardModel {
     Q_PROPERTY(QVariantList switchesList READ switchesList NOTIFY stateChanged)
     Q_PROPERTY(QVariantList memoriesList READ memoriesList NOTIFY stateChanged)
     Q_PROPERTY(QString lastReply READ lastReply NOTIFY replyReceived)
+    Q_PROPERTY(QUrl avatarIdleUrl READ avatarIdleUrl CONSTANT)
+    Q_PROPERTY(QUrl avatarTalkingUrl READ avatarTalkingUrl CONSTANT)
 public:
     explicit WrenModel(const QString &wrenRoot, QObject *parent = nullptr)
         : DashboardModel("wren-qt", "wren-qt", 90, parent),
@@ -53,6 +56,8 @@ public:
     QVariantList switchesList() const { return m_switchesList; }
     QVariantList memoriesList() const { return m_memoriesList; }
     QString lastReply() const { return m_lastReply; }
+    QUrl avatarIdleUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_idle.gif")); }
+    QUrl avatarTalkingUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_talking.gif")); }
 
     Q_INVOKABLE void sendChat(const QString &text) {
         if (text.trimmed().isEmpty()) return;

@@ -133,9 +133,44 @@ ApplicationWindow {
                     anchors.margins: 16
                     currentIndex: win.activeTab
 
-                    // TAB 0: CHAT
-                    ColumnLayout {
-                        spacing: 12
+                    // TAB 0: CHAT + LIVE GLASS AVATAR
+                    RowLayout {
+                        spacing: 16
+
+                        // Left glass avatar panel (idle <-> talking)
+                        Rectangle {
+                            Layout.preferredWidth: 260
+                            Layout.fillHeight: true
+                            radius: 14
+                            color: "#050c12"
+                            border.color: chatSending ? win.accent : "#25414a"
+                            clip: true
+
+                            AnimatedImage {
+                                anchors.fill: parent
+                                source: chatSending ? feed.avatarTalkingUrl : feed.avatarIdleUrl
+                                fillMode: Image.PreserveAspectCrop
+                                playing: true
+                                cache: true
+                            }
+
+                            Rectangle {
+                                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                                height: 34
+                                color: Qt.rgba(.02, .05, .08, .78)
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: chatSending ? qsTr("WREN · MYŚLI...") : qsTr("WREN · ONLINE")
+                                    color: chatSending ? win.accent : "#9bb8c2"
+                                    font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.DemiBold
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            spacing: 12
                         ListView {
                             id: chatList
                             Layout.fillWidth: true
@@ -223,6 +258,7 @@ ApplicationWindow {
                                     feed.sendChat(t)
                                 }
                             }
+                        }
                         }
                     }
 
