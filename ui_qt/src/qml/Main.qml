@@ -41,10 +41,7 @@ ApplicationWindow {
         interval: 1000; running: true; repeat: true; triggeredOnStart: true
         onTriggered: win.clockText = new Date().toLocaleTimeString(Qt.locale(), "HH:mm:ss")
     }
-    Shortcut { sequence: "Q"; onActivated: Qt.quit() }
-    Shortcut { sequence: "Space"; onActivated: feed.paused = !feed.paused }
-    Shortcut { sequence: "E"; onActivated: win.editing = !win.editing }
-    Shortcut { sequence: "?"; onActivated: help.open() }
+    Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
 
     Rectangle {
         anchors.fill: parent
@@ -164,6 +161,7 @@ ApplicationWindow {
                         spacing: 10
                         model: chatLog
                         delegate: Rectangle {
+                            id: bubble
                             required property string who
                             required property string text
                             width: chatList.width
@@ -177,13 +175,13 @@ ApplicationWindow {
                                 anchors.margins: 10
                                 spacing: 4
                                 Text {
-                                    text: who
-                                    color: who === "Wren" ? win.accent : "#9bb8c2"
+                                    text: bubble.who
+                                    color: bubble.who === "Wren" ? win.accent : "#9bb8c2"
                                     font.pixelSize: 11
                                     font.weight: Font.DemiBold
                                 }
                                 Text {
-                                    text: parent.parent.text
+                                    text: bubble.text
                                     color: "#e9f4f8"
                                     font.pixelSize: 14
                                     wrapMode: Text.WordWrap
