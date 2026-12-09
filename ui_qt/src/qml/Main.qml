@@ -67,6 +67,17 @@ ApplicationWindow {
             vaultTitleInput.text = path
             vaultEditor.text = content
         }
+        function onSttReceived(text, autoSend) {
+            if (!text || !text.trim().length) return
+            if (autoSend && !chatSending) {
+                chatLog.append({ who: "You", text: text.trim() })
+                chatList.positionViewAtEnd()
+                chatSending = true
+                feed.sendChat(text.trim())
+            } else {
+                chatInput.text = (chatInput.text.length ? chatInput.text + " " : "") + text.trim()
+            }
+        }
     }
 
     Timer {
@@ -355,6 +366,14 @@ ApplicationWindow {
                                         }
                                     }
                                 }
+                            }
+                            ToolButton {
+                                id: micBtn
+                                text: feed.micListening ? "\uD83D\uDD34" : "\uD83C\uDFA4"
+                                font.pixelSize: 16
+                                enabled: !chatSending && !feed.micListening
+                                onClicked: feed.startMicListen()
+                                ToolTip.text: feed.micListening ? qsTr("Listening...") : qsTr("Speak (offline Vosk STT)"); ToolTip.visible: hovered
                             }
                             Button {
                                 id: sendBtn

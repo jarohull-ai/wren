@@ -26,6 +26,7 @@ class WrenModel : public DashboardModel {
     Q_PROPERTY(QVariantList apiProviders READ apiProviders NOTIFY stateChanged)
     Q_PROPERTY(QVariantList vaultNotes READ vaultNotes NOTIFY stateChanged)
     Q_PROPERTY(QString vaultPath READ vaultPath NOTIFY stateChanged)
+    Q_PROPERTY(bool micListening READ micListening NOTIFY stateChanged)
     Q_PROPERTY(QString lastReply READ lastReply NOTIFY replyReceived)
     Q_PROPERTY(QUrl avatarWelcomeUrl READ avatarWelcomeUrl CONSTANT)
     Q_PROPERTY(QUrl avatarIdleUrl READ avatarIdleUrl CONSTANT)
@@ -68,6 +69,7 @@ public:
     QVariantList apiProviders() const { return m_apiProviders; }
     QVariantList vaultNotes() const { return m_vaultNotes; }
     QString vaultPath() const { return m_vaultPath; }
+    bool micListening() const { return m_micListening; }
     QString lastReply() const { return m_lastReply; }
     QUrl avatarWelcomeUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_welcome.gif")); }
     QUrl avatarIdleUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_idle.gif")); }
@@ -142,6 +144,12 @@ public:
         sendJson(QJsonObject{{"cmd", "clear_chat"}});
     }
 
+    Q_INVOKABLE void startMicListen() {
+        if (m_proc.state() == QProcess::NotRunning)
+            startBridge();
+        sendJson(QJsonObject{{"cmd", "mic_listen"}});
+    }
+
     void sample() override {
         if (m_busy)
             return;
@@ -158,6 +166,7 @@ signals:
     void termLine(const QString &line);
     void termFinished();
     void vaultNoteLoaded(const QString &path, const QString &content);
+    void sttReceived(const QString &text, bool autoSend);
 
 private:
     void startBridge() {
@@ -222,6 +231,17 @@ private:
         }
         if (cmd == "vault_read") {
             emit vaultNoteLoaded(o.value("path").toString(), o.value("content").toString());
+            return;
+        }
+        if (cmd == "stt_state") {
+            m_micListening = o.value("listening").toBool();
+            emit stateChanged();
+            return;
+        }
+        if (cmd == "stt_result") {
+            const QString t = o.value("text").toString().trimmed();
+            if (!t.isEmpty())
+                emit sttReceived(t, o.value("auto_send").toBool(true));
             return;
         }
         if (cmd == "chat") {
@@ -374,6 +394,7 @@ private:
     QVariantList m_apiProviders;
     QVariantList m_vaultNotes;
     QString m_vaultPath;
+    bool m_micListening = false;
     QString m_lastReply;
     double m_lastChatMs = 0.0;
     bool m_busy = false;

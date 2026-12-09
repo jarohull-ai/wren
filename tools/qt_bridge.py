@@ -1085,8 +1085,149 @@ def _handle_chat(text: str) -> dict:
     }
 
 
+_STDOUT_LOCK = threading.Lock()
+_VOSK_MODELS: dict[str, object] = {}
+_MIC_LOCK = threading.Lock()
+_MIC_BUSY = False
+_CHAT_BUSY = False
+
+
+def _emit(payload: dict) -> None:
+    with _STDOUT_LOCK:
+        print(json.dumps(payload, ensure_ascii=False), flush=True)
+
+
+def _stt_model_dir() -> Path | None:
+    vid = str(_read_switches().get("tts_voice") or DEFAULT_VOICE).lower()
+    pl_dir = BASE / "models" / "vosk-model-small-pl-0.22"
+    en_dir = BASE / "models" / "vosk-model-small-en-us-0.15"
+    if vid.startswith("en") and en_dir.exists():
+        return en_dir
+    if pl_dir.exists():
+        return pl_dir
+    if en_dir.exists():
+        return en_dir
+    return None
+
+
+def _get_vosk_model():
+    mdir = _stt_model_dir()
+    if mdir is None:
+        return None
+    key = str(mdir)
+    if key not in _VOSK_MODELS:
+        import vosk
+        vosk.SetLogLevel(-1)
+        _VOSK_MODELS[key] = vosk.Model(key)
+    return _VOSK_MODELS[key]
+
+
+def _is_speaking() -> bool:
+    with _SPEAK_LOCK:
+        return any(p.poll() is None for p in _SPEAK_PROCS)
+
+
+def _record_and_transcribe_once(max_sec: float = 10.0, silence_sec: float = 1.4) -> str:
+    import vosk
+    model = _get_vosk_model()
+    if model is None:
+        raise RuntimeError("No Vosk STT model found in models/")
+    rec = vosk.KaldiRecognizer(model, 16000)
+    proc = subprocess.Popen(
+        ["pw-record", "--format=s16", "--rate=16000", "--channels=1", "-"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    t0 = time.monotonic()
+    last_voice = t0
+    heard_any = False
+    chunks: list[str] = []
+    try:
+        while time.monotonic() - t0 < max_sec:
+            if _is_speaking():
+                break
+            data = proc.stdout.read(4000) if proc.stdout else b""
+            if not data:
+                break
+            if rec.AcceptWaveform(data):
+                res = json.loads(rec.Result() or "{}")
+                txt = (res.get("text") or "").strip()
+                if txt:
+                    chunks.append(txt)
+                    heard_any = True
+                    last_voice = time.monotonic()
+            else:
+                part = json.loads(rec.PartialResult() or "{}")
+                if (part.get("partial") or "").strip():
+                    heard_any = True
+                    last_voice = time.monotonic()
+            if heard_any and (time.monotonic() - last_voice) >= silence_sec:
+                break
+        final = json.loads(rec.FinalResult() or "{}")
+        ftxt = (final.get("text") or "").strip()
+        if ftxt:
+            chunks.append(ftxt)
+    finally:
+        try:
+            proc.terminate()
+            proc.wait(timeout=1)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    return " ".join(chunks).strip()
+
+
+def _mic_listen_thread(auto_send: bool = True) -> None:
+    global _MIC_BUSY
+    with _MIC_LOCK:
+        if _MIC_BUSY:
+            return
+        _MIC_BUSY = True
+    _emit({"ok": True, "cmd": "stt_state", "listening": True})
+    try:
+        text = _record_and_transcribe_once(max_sec=12.0, silence_sec=1.4)
+        if text:
+            _emit({"ok": True, "cmd": "stt_result", "text": text, "auto_send": auto_send})
+    except Exception as exc:
+        _emit({"ok": False, "cmd": "stt_result", "error": str(exc), "text": "", "auto_send": False})
+    finally:
+        with _MIC_LOCK:
+            _MIC_BUSY = False
+        _emit({"ok": True, "cmd": "stt_state", "listening": False})
+
+
+def _handsfree_worker() -> None:
+    while True:
+        time.sleep(0.4)
+        try:
+            sw = _read_switches()
+            if not sw.get("handsfree", False):
+                continue
+            if _CHAT_BUSY or _is_speaking() or _MIC_BUSY:
+                continue
+            with _MIC_LOCK:
+                if _MIC_BUSY:
+                    continue
+                _MIC_BUSY = True
+            _emit({"ok": True, "cmd": "stt_state", "listening": True})
+            try:
+                text = _record_and_transcribe_once(max_sec=8.0, silence_sec=1.3)
+                if text and len(text) >= 2 and not _is_speaking() and _read_switches().get("handsfree", False):
+                    _emit({"ok": True, "cmd": "stt_result", "text": text, "auto_send": True})
+            finally:
+                with _MIC_LOCK:
+                    _MIC_BUSY = False
+                _emit({"ok": True, "cmd": "stt_state", "listening": False})
+        except Exception:
+            time.sleep(1.5)
+
+
 def main() -> int:
+    global _CHAT_BUSY
     _init_saved_model()
+    threading.Thread(target=_handsfree_worker, daemon=True).start()
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
@@ -1113,6 +1254,9 @@ def main() -> int:
                 resp = _handle_vault_save(req.get("path", ""), req.get("content", ""))
             elif cmd == "test_voice":
                 resp = _handle_test_voice(req.get("voice", ""))
+            elif cmd == "mic_listen":
+                threading.Thread(target=_mic_listen_thread, args=(True,), daemon=True).start()
+                resp = {"ok": True, "cmd": "mic_listen"}
             elif cmd == "memory_add":
                 resp = _handle_memory_add(req.get("text", ""))
             elif cmd == "memory_forget":
@@ -1128,16 +1272,20 @@ def main() -> int:
             elif cmd == "clear_chat":
                 resp = _handle_clear_chat()
             elif cmd == "chat":
-                resp = _handle_chat(req.get("text", ""))
+                _CHAT_BUSY = True
+                try:
+                    resp = _handle_chat(req.get("text", ""))
+                finally:
+                    _CHAT_BUSY = False
             elif cmd == "quit":
                 _stop_speaking()
-                print(json.dumps({"ok": True, "cmd": "quit"}), flush=True)
+                _emit({"ok": True, "cmd": "quit"})
                 return 0
             else:
                 resp = {"ok": False, "cmd": cmd, "error": f"Unknown cmd: {cmd}"}
         except Exception as exc:
             resp = {"ok": False, "cmd": cmd, "error": str(exc)}
-        print(json.dumps(resp, ensure_ascii=False), flush=True)
+        _emit(resp)
     _stop_speaking()
     return 0
 
