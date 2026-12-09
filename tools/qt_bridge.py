@@ -1014,6 +1014,28 @@ def _handle_learn(topic: str) -> dict:
     return {"ok": True, "cmd": "chat", "reply": reply, "model": "learn", "rule_only": False, "latency_ms": dt_ms}
 
 
+def _working_memory_context() -> str:
+    sw = _read_switches()
+    if not sw.get("working_memory", True):
+        return ""
+    parts = []
+    try:
+        from tools import autonomous_loop as auto_loop
+        plan = auto_loop.read_plan()
+        if plan:
+            parts.append(f"[Active Plan (self/active_plan.md):\n{plan}\n]")
+    except Exception:
+        pass
+    hist = _read_chat_history(limit=6)
+    if hist:
+        lines = [f"{m['who']}: {m['text'][:240]}" for m in hist[-6:]]
+        parts.append("[Recent conversation turns:\n" + "\n".join(lines) + "\n]")
+    parts.append(
+        "[Working Memory is ON: to create or update your multi-step checklist in self/active_plan.md, include [[PLAN: <checklist>]] in your reply.]"
+    )
+    return "\n".join(parts) + "\n"
+
+
 def _handle_chat(text: str) -> dict:
     stripped = (text or "").strip()
     if stripped.lower().startswith("/learn ") or stripped.lower() == "/learn":
@@ -1048,14 +1070,23 @@ def _handle_chat(text: str) -> dict:
     t0 = time.monotonic()
     ctx = _heartbeat_context_line().strip()
     rag = _vault_rag_context(text).strip()
+    wmem = _working_memory_context().strip()
     orig_sys = _runner.SYSTEM_PROMPT
     try:
-        extra = "\n".join(x for x in (ctx, rag) if x)
+        extra = "\n".join(x for x in (ctx, rag, wmem) if x)
         if extra:
             _runner.SYSTEM_PROMPT = orig_sys + "\n" + extra
         res = gui_chat.chat_turn(text)
         reply = res.get("reply") or ""
         import re as _re
+        m_plan = _re.search(r"\[\[PLAN:\s*(.+?)\]\]", reply, _re.S)
+        if m_plan and _read_switches().get("working_memory", True):
+            try:
+                from tools import autonomous_loop as auto_loop
+                auto_loop.write_plan(m_plan.group(1).strip())
+            except Exception:
+                pass
+            reply = _re.sub(r"\[\[PLAN:\s*.+?\]\]", "", reply, flags=_re.S).strip()
         m_web = _re.search(r"\[\[WEB:\s*(.+?)\]\]", reply)
         m_gui = _re.search(r"\[\[GUI:\s*(.+?)\]\]", reply)
         m_learn = _re.search(r"\[\[LEARN:\s*(.+?)\]\]", reply)
@@ -1233,10 +1264,36 @@ def _handsfree_worker() -> None:
             time.sleep(1.5)
 
 
+def _autonomous_worker() -> None:
+    interval = max(30, int(os.environ.get("WREN_AUTO_INTERVAL", "180")))
+    max_steps = max(1, int(os.environ.get("WREN_AUTO_MAX_STEPS", "20")))
+    step = 0
+    while True:
+        time.sleep(2.0)
+        try:
+            from tools import autonomous_loop as auto_loop
+            if not auto_loop.should_continue(step, max_steps):
+                continue
+            if _CHAT_BUSY or _MIC_BUSY:
+                continue
+            step += 1
+            _emit({"ok": True, "cmd": "term_start", "task": f"Autonomy step {step}/{max_steps}"})
+            res = auto_loop.run_one_cycle(step, _vault_dir(), _handle_goose_do, _handle_learn)
+            _emit({"ok": True, "cmd": "term_line", "line": f"✓ Step {step} ({res.get('action', '')}): {res.get('summary', '')[:180]}"})
+            _emit({"ok": True, "cmd": "term_end", "rc": 0, "latency_ms": 0.0})
+            for _ in range(interval):
+                time.sleep(1.0)
+                if not auto_loop.should_continue(step, max_steps):
+                    break
+        except Exception:
+            time.sleep(10.0)
+
+
 def main() -> int:
     global _CHAT_BUSY
     _init_saved_model()
     threading.Thread(target=_handsfree_worker, daemon=True).start()
+    threading.Thread(target=_autonomous_worker, daemon=True).start()
     for raw in sys.stdin:
         line = raw.strip()
         if not line:

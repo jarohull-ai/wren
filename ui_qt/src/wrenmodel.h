@@ -301,6 +301,8 @@ private:
             {"goose_hands", tr("Goose hands (terminal agent · /do)")},
             {"browser_web", tr("Browser & Web (/web · Playwright)")},
             {"app_control", tr("App & Mouse control (/gui · Hyprland)")},
+            {"working_memory", tr("Working memory & Active Plan")},
+            {"autonomous_loop", tr("Autonomous loop (mini-AGI · safe)")},
             {"memory_write", tr("Memory write")},
             {"memory_recall", tr("Memory recall")},
             {"voice", tr("Voice (TTS / STT)")},
