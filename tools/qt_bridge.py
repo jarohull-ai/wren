@@ -74,6 +74,36 @@ def _list_vault_notes(limit: int = 80) -> list[dict]:
         pass
     return out
 
+
+def _vault_rag_context(query: str, max_hits: int = 3) -> str:
+    import re
+    words = [w.lower() for w in re.findall(r"[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ0-9]{3,}", query or "")]
+    if not words:
+        return ""
+    root = _vault_dir()
+    scored = []
+    try:
+        for p in root.rglob("*.md"):
+            if any(part.startswith(".") for part in p.relative_to(root).parts):
+                continue
+            try:
+                raw = p.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                continue
+            low = raw.lower()
+            name_low = p.stem.lower()
+            score = sum(3 for w in words if w in name_low) + sum(low.count(w) for w in words)
+            if score > 0:
+                snippet = re.sub(r"\s+", " ", raw).strip()[:450]
+                scored.append((score, p.stem, snippet))
+    except Exception:
+        return ""
+    if not scored:
+        return ""
+    scored.sort(key=lambda x: x[0], reverse=True)
+    parts = [f"- {name}: {snip}" for _, name, snip in scored[:max_hits]]
+    return "[Relevant Obsidian Vault notes:\n" + "\n".join(parts) + "\n]\n"
+
 # Curated LLM & TTS catalog for UMBRA/Hermes-style hardware-matched recommendations.
 LLM_CATALOG = [
     {"id": "gemma4:e4b-it-qat", "label": "Gemma 4 E4B (QAT)", "ram_gb": 6.5, "lang": "PL / EN", "role": "Fast daily chat & Polish"},
@@ -924,10 +954,12 @@ def _handle_chat(text: str) -> dict:
     from tools import runner as _runner
     t0 = time.monotonic()
     ctx = _heartbeat_context_line().strip()
+    rag = _vault_rag_context(text).strip()
     orig_sys = _runner.SYSTEM_PROMPT
     try:
-        if ctx:
-            _runner.SYSTEM_PROMPT = orig_sys + "\n" + ctx
+        extra = "\n".join(x for x in (ctx, rag) if x)
+        if extra:
+            _runner.SYSTEM_PROMPT = orig_sys + "\n" + extra
         res = gui_chat.chat_turn(text)
         reply = res.get("reply") or ""
         import re as _re
@@ -935,9 +967,10 @@ def _handle_chat(text: str) -> dict:
         m_gui = _re.search(r"\[\[GUI:\s*(.+?)\]\]", reply)
         if m_web and _read_switches().get("browser_web", False):
             web_res = _handle_web_read(m_web.group(1).strip())
+            _runner.SYSTEM_PROMPT = orig_sys
             followup = (
                 f"User asked: {text}\n\nLive web result:\n{web_res.get('reply', '')}\n\n"
-                "Answer the user concisely in their language using this live web data."
+                "Answer the user concisely in their language using this live web data. Do NOT output [[WEB:...]]."
             )
             res = gui_chat.chat_turn(followup)
             reply = res.get("reply") or web_res.get("reply") or ""

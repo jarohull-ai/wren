@@ -407,6 +407,16 @@ ApplicationWindow {
                                     }
                                     Item { Layout.fillWidth: true }
                                     ToolButton {
+                                        text: "\u29C9"; font.pixelSize: 13
+                                        implicitWidth: 26; implicitHeight: 24
+                                        ToolTip.visible: hovered; ToolTip.text: qsTr("Copy terminal output")
+                                        onClicked: {
+                                            termOut.selectAll()
+                                            termOut.copy()
+                                            termOut.deselect()
+                                        }
+                                    }
+                                    ToolButton {
                                         text: "\u00D7"; font.pixelSize: 16
                                         implicitWidth: 26; implicitHeight: 24
                                         onClicked: win.termOpen = false
