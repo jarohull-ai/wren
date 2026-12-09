@@ -104,6 +104,24 @@ def is_stub_shortcut(action: str) -> bool:
     return False
 
 
+def plan_is_all_checked(plan_text: str) -> bool:
+    """Return True when the plan contains checked items and zero unchecked `[ ]` items."""
+    checked = re.findall(r"^\s*-\s*\[[xX]\]", plan_text or "", re.M)
+    unchecked = re.findall(r"^\s*-\s*\[\s\]", plan_text or "", re.M)
+    return bool(checked) and not unchecked
+
+
+def is_invalid_learn_action(action: str) -> bool:
+    """Reject LEARN: actions that try to inspect local workbench/ files or git branches."""
+    low = (action or "").strip().lower()
+    if not low.startswith("learn:"):
+        return False
+    body = low[6:].strip()
+    return bool(
+        re.search(r"workbench/|\b(?:experiments|lab_mission|next_milestone)\.md\b|\bgit\s+branch\b|\bbranch\s+is\b|\b\w+\.py\b", body)
+    )
+
+
 def _line_count(path: Path) -> int:
     try:
         return sum(1 for _ in path.open("r", encoding="utf-8", errors="ignore"))
@@ -465,20 +483,29 @@ def run_one_cycle(
         f"Recent completed steps (check Audit verdicts; fix any REJECT before moving on, and DO NOT repeat a PASSed action):\n{recent_journal}\n\n"
         if recent_journal else ""
     )
+    rollover_block = (
+        "MILESTONE ROLLOVER REQUIRED: Every item in the current active plan is ALREADY `[x]`! "
+        "Do NOT keep the old completed checklist. In PLAN:, write a BRAND NEW 3-5 item engineering checklist "
+        "for the next concrete milestone (e.g. implementing Phase A from NEXT_MILESTONE.md or fixing edge cases in workbench/wren-lab), "
+        "with item 1 marked `[x]` (executed NOW in ACTION:) and items 2-5 marked `[ ]`.\n\n"
+        if plan_is_all_checked(prev_plan) else ""
+    )
     prompt = (
         f"You are running step {step_num} of your safe autonomous engineering loop on Linux.\n"
         f"Current active plan (self/active_plan.md):\n{plan}\n\n"
+        f"{rollover_block}"
         f"{journal_block}"
         f"REAL disk ground truth (verified right now):\n{ground_truth_before}\n\n"
         "Rules:\n"
-        "1. Pick the FIRST unchecked `[ ]` item from the plan and execute ONE concrete, verifiable step (write full production code, write real edge-case tests, run pytest/benchmarks, or research).\n"
-        "2. In PLAN:, mark the step you are executing NOW as `[x]`. Note: an independent Deterministic Gate + local Auditor will verify real files on disk and revert `[x]` to `[ ]` if a file is missing, stubbed, or tests fail. If ALL items are genuinely `[x]` on disk, create a fresh next-milestone 3-4 item checklist.\n"
+        "1. Pick the FIRST unchecked `[ ]` item from the plan and execute ONE concrete, verifiable step (write full production code, write real edge-case tests, run targeted pytest/benchmarks, or research).\n"
+        "2. In PLAN:, mark the step you are executing NOW as `[x]`. Note: an independent Deterministic Gate + local Auditor will verify real files on disk and revert `[x]` to `[ ]` if a file is missing, stubbed, or tests fail. If ALL items are genuinely `[x]` on disk, create a fresh next-milestone 3-5 item checklist.\n"
         "3. NEVER repeat the exact same PASSed action from the previous step. If the previous step was REJECTed by the Auditor, fix the exact reason stated.\n"
         "4. Work strictly inside workbench/ (never use sudo, pacman, /etc/, or modify credentials).\n"
-        "5. For DO: actions, ALWAYS write a clear natural-language engineering instruction for Goose (describing exact files, classes, methods, edge cases, and pytest/git commands). NEVER start DO: with raw shell commands like `cd `, `python3 -c`, `echo `, `cat `, and NEVER create placeholder stubs (`# stub`, `pass`, `assert True`).\n"
+        "5. For DO: actions, ALWAYS write a clear natural-language engineering instruction for Goose (describing exact files, classes, methods, edge cases, and targeted pytest/git commands). NEVER start DO: with raw shell commands like `cd `, `python3 -c`, `echo `, `cat `, NEVER create placeholder stubs (`# stub`, `pass`, `assert True`), and NEVER run pytest on the entire upstream tests/ directory (run only your targeted test files).\n"
+        "6. LEARN: is ONLY for researching external technical/scientific topics online — NEVER use LEARN: to review local workbench/ files or git branches (use DO: for local engineering).\n"
         "Reply in this exact format:\n"
         "PLAN:\n<updated 3-5 line markdown checklist with [x] and [ ]>\n"
-        f"ACTION:\n<DO: <clear natural-language engineering task for Goose> OR LEARN: <topic>{worker_opt}>\n"
+        f"ACTION:\n<DO: <clear natural-language engineering task for Goose> OR LEARN: <external topic>{worker_opt}>\n"
     )
     reply = _call_planner_llm(prompt)
     m_plan = re.search(r"PLAN:\s*(.+?)(?:\nACTION:|\Z)", reply, re.S)
@@ -486,27 +513,30 @@ def run_one_cycle(
     proposed_plan = m_plan.group(1).strip() if m_plan else prev_plan
     action = m_act.group(1).strip().splitlines()[0].strip() if m_act else ""
 
-    # Anti-repeat & anti-stub guard: nudge once if LLM repeats last action or emits a raw shell/stub shortcut.
+    # Anti-repeat, anti-stub, anti-local-LEARN & rollover guard: nudge once if needed.
+    nudge_reason = ""
     if action and last_action and _norm_action(action) == _norm_action(last_action):
-        nudge = (
-            prompt
-            + f"\nIMPORTANT: You ALREADY executed `{last_action}` in the previous step. "
+        nudge_reason = (
+            f"You ALREADY executed `{last_action}` in the previous step. "
             "Choose a DIFFERENT, NEXT concrete natural-language engineering step."
         )
-        reply2 = _call_planner_llm(nudge)
-        if reply2:
-            reply = reply2
-            m_plan = re.search(r"PLAN:\s*(.+?)(?:\nACTION:|\Z)", reply, re.S)
-            m_act = re.search(r"ACTION:\s*(.+)", reply, re.S)
-            proposed_plan = m_plan.group(1).strip() if m_plan else prev_plan
-            action = m_act.group(1).strip().splitlines()[0].strip() if m_act else ""
     elif action and is_stub_shortcut(action):
-        nudge = (
-            prompt
-            + f"\nIMPORTANT: Your proposed action `{action}` is a raw shell/stub shortcut, which is FORBIDDEN. "
+        nudge_reason = (
+            f"Your proposed action `{action}` is a raw shell/stub shortcut, which is FORBIDDEN. "
             "Rewrite ACTION as a natural-language engineering instruction for Goose (starting with a verb like 'Read ...', 'Implement ...', 'Write ...', 'Run ...') to build real, complete, non-stub code or tests and verify them."
         )
-        reply2 = _call_planner_llm(nudge)
+    elif action and is_invalid_learn_action(action):
+        nudge_reason = (
+            f"Your proposed action `{action}` uses LEARN: for local files/branches, which is FORBIDDEN. "
+            "Use DO: to build/test/refine real code in workbench/ instead, and roll PLAN: over to a fresh 3-5 item checklist if all previous items are `[x]`."
+        )
+    elif plan_is_all_checked(prev_plan) and plan_is_all_checked(proposed_plan):
+        nudge_reason = (
+            "All items in PLAN: are still `[x]`. Replace PLAN: with a FRESH 3-5 item next-milestone checklist "
+            "(item 1 `[x]`, items 2-5 `[ ]`) and execute item 1 with a concrete DO: engineering task."
+        )
+    if nudge_reason:
+        reply2 = _call_planner_llm(prompt + "\nIMPORTANT: " + nudge_reason)
         if reply2:
             reply = reply2
             m_plan = re.search(r"PLAN:\s*(.+?)(?:\nACTION:|\Z)", reply, re.S)

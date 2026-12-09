@@ -259,3 +259,16 @@ def test_deterministic_gate_catches_lies_and_stubs(tmp_path: Path, monkeypatch: 
     long_py.write_text("\n".join(long_lines), encoding="utf-8")
     ex_long = al._build_watchdog_excerpt(long_py, max_lines=80, max_chars=2400)
     assert "[Outline]" in ex_long and "def important_fn():" in ex_long and "y_59 = 59" in ex_long and len(ex_long) <= 2600
+
+    # 8. Rollover detection, invalid local LEARN guard, and Goose sub-repo cwd isolation
+    assert al.plan_is_all_checked("- [x] A\n- [x] B") is True
+    assert al.plan_is_all_checked("- [x] A\n- [ ] B") is False
+    assert al.is_invalid_learn_action("LEARN: Review workbench/wren-lab/EXPERIMENTS.md") is True
+    assert al.is_invalid_learn_action("LEARN: Reciprocal Rank Fusion BM25 hybrid retrieval") is False
+
+    sub_repo = tmp_path / "workbench" / "demo-lab"
+    (sub_repo / ".git").mkdir(parents=True)
+    monkeypatch.setattr(qb, "BASE", tmp_path)
+    cwd, rewritten = qb._resolve_goose_cwd("Implement workbench/demo-lab/tools/a.py and commit in workbench/demo-lab")
+    assert cwd == sub_repo
+    assert "tools/a.py" in rewritten and "workbench/demo-lab" not in rewritten

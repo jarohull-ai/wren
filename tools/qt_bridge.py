@@ -851,6 +851,24 @@ def _heartbeat_context_line() -> str:
     return ""
 
 
+def _resolve_goose_cwd(task_text: str) -> tuple[Path, str]:
+    """Isolate Goose inside a workbench/<subrepo> git directory when referenced.
+
+    Prevents Goose from accidentally running `git checkout`/`git commit` in the
+    parent Wren repository while adjusting relative paths cleanly.
+    """
+    import re
+    m = re.search(r"workbench/([A-Za-z0-9._-]+)(?:/|\b)", task_text or "")
+    if m:
+        sub_name = m.group(1)
+        sub_dir = BASE / "workbench" / sub_name
+        if sub_dir.is_dir() and (sub_dir / ".git").exists():
+            rewritten = (task_text or "").replace(f"workbench/{sub_name}/", "")
+            rewritten = re.sub(rf"\bworkbench/{re.escape(sub_name)}\b", ".", rewritten)
+            return sub_dir, rewritten
+    return BASE, task_text
+
+
 def _handle_goose_do(task_text: str) -> dict:
     sw = _read_switches()
     if not sw.get("goose_hands", False):
@@ -874,6 +892,7 @@ def _handle_goose_do(task_text: str) -> dict:
         }
     t0 = time.monotonic()
     (BASE / "workbench").mkdir(parents=True, exist_ok=True)
+    run_cwd, effective_task = _resolve_goose_cwd(task_text)
     print(json.dumps({"ok": True, "cmd": "term_start", "task": task_text}, ensure_ascii=False), flush=True)
     env = dict(os.environ)
     venv_bin = BASE / ".venv" / "bin"
@@ -882,16 +901,21 @@ def _handle_goose_do(task_text: str) -> dict:
         env["VIRTUAL_ENV"] = str(BASE / ".venv")
     env["GOOSE_MODE"] = "auto"
     env["NO_COLOR"] = "1"
+    cwd_note = (
+        f"ISOLATED SUB-REPO: Your working directory is ALREADY `{run_cwd}` (all relative paths like tools/ and tests/ are inside this directory; NEVER cd to parent directories or touch parent git). "
+        if run_cwd != BASE else ""
+    )
     goose_prompt = (
         "Context: You are executing a local Linux task on behalf of Wren, a local AI companion on Arch Linux (Omarchy/Hyprland). "
         "Always use non-interactive standard Linux CLI tools (uptime, free -h, df -h, ps, ss, systemctl) — never htop, top, or less. "
         "SAFETY: NEVER run sudo, pacman, or touch /etc/ or sudoers; prefer LC_ALL=C and python3/awk over bc. "
+        f"{cwd_note}"
         "TOKEN EFFICIENCY: Python & pytest are already on PATH via .venv; avoid cat-ing entire large files (>200 lines) — use grep, head/tail, or targeted line ranges so you stay well within token/min limits. "
-        "Execute commands directly instead of just printing them, and be concise.\nTask: " + task_text
+        "Execute commands directly instead of just printing them, and be concise.\nTask: " + effective_task
     )
     proc = subprocess.Popen(
         [goose_bin, "run", "--no-session", "--text", goose_prompt],
-        cwd=str(BASE),
+        cwd=str(run_cwd),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
