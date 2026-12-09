@@ -1143,7 +1143,7 @@ def _record_and_transcribe_once(max_sec: float = 10.0, silence_sec: float = 1.4)
         raise RuntimeError("No Vosk STT model found in models/")
     rec = vosk.KaldiRecognizer(model, 16000)
     proc = subprocess.Popen(
-        ["pw-record", "--format=s16", "--rate=16000", "--channels=1", "-"],
+        ["pw-record", "--raw", "--format=s16", "--rate=16000", "--channels=1", "-"],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
