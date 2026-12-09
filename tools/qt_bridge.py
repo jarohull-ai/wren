@@ -274,7 +274,34 @@ def _read_tasks() -> list[dict]:
         return []
 
 
+_VRAM_CACHE: float | None = None
+
+
+def _detect_vram_gb() -> float:
+    global _VRAM_CACHE
+    if _VRAM_CACHE is not None:
+        return _VRAM_CACHE
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        ).strip().splitlines()[0]
+        _VRAM_CACHE = round(float(out) / 1024.0, 1)
+    except Exception:
+        _VRAM_CACHE = 0.0
+    return _VRAM_CACHE
+
+
 def _fit_badge(need_ram: float, total_ram: float) -> str:
+    vram = _detect_vram_gb()
+    if vram > 0:
+        if need_ram <= vram * 0.75:
+            return "PERFECT"
+        if need_ram <= vram * 0.95:
+            return "GOOD"
+        return "HEAVY"
     if total_ram <= 0:
         return "OK"
     if need_ram <= total_ram * 0.35:
@@ -400,10 +427,21 @@ def _unregister_speak_proc(proc: subprocess.Popen) -> None:
 
 
 def _speak_worker(clean: str, vid: str, gen: int) -> None:
-    edge_bin = os.path.expanduser("~/.local/bin/edge-tts")
-    piper_bin = os.path.expanduser("~/.local/bin/piper")
+    import shutil
+    edge_candidates = [
+        str(BASE / ".venv" / "bin" / "edge-tts"),
+        os.path.expanduser("~/.local/bin/edge-tts"),
+        shutil.which("edge-tts") or "",
+    ]
+    edge_bin = next((p for p in edge_candidates if p and os.path.exists(p)), "")
+    piper_candidates = [
+        str(BASE / ".venv" / "bin" / "piper"),
+        os.path.expanduser("~/.local/bin/piper"),
+        shutil.which("piper") or "",
+    ]
+    piper_bin = next((p for p in piper_candidates if p and os.path.exists(p)), "")
     tmp_mp3 = "/tmp/wren-tts.mp3"
-    if vid.endswith("Neural") and os.path.exists(edge_bin):
+    if vid.endswith("Neural") and edge_bin:
         try:
             tts = subprocess.Popen(
                 [edge_bin, "--voice", vid, "--text", clean, "--write-media", tmp_mp3],
@@ -819,14 +857,16 @@ def _handle_goose_do(task_text: str) -> dict:
             "latency_ms": 0.0,
         }
     t0 = time.monotonic()
+    (BASE / "workbench").mkdir(parents=True, exist_ok=True)
     print(json.dumps({"ok": True, "cmd": "term_start", "task": task_text}, ensure_ascii=False), flush=True)
     env = dict(os.environ)
     env["GOOSE_MODE"] = "auto"
     env["NO_COLOR"] = "1"
     goose_prompt = (
         "Context: You are executing a local Linux task on behalf of Wren, a local AI companion on Arch Linux (Omarchy/Hyprland). "
-        "Always use non-interactive standard Linux CLI tools (uptime, free -h, df -h, ps, ss, systemctl) — never htop, top, or less — "
-        "execute commands directly instead of just printing them, and be concise.\nTask: " + task_text
+        "Always use non-interactive standard Linux CLI tools (uptime, free -h, df -h, ps, ss, systemctl) — never htop, top, or less. "
+        "SAFETY: NEVER run sudo, pacman, or touch /etc/ or sudoers; prefer LC_ALL=C and python3/awk over bc. "
+        "Execute commands directly instead of just printing them, and be concise.\nTask: " + task_text
     )
     proc = subprocess.Popen(
         [goose_bin, "run", "--no-session", "--text", goose_prompt],

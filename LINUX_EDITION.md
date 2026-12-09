@@ -29,7 +29,8 @@ A native Linux desktop frontend and workflow layer built **on top of Bunny's Wre
 ```bash
 sudo pacman -S qt6-base qt6-declarative qt6-5compat tk
 python3 -m venv .venv
-.venv/bin/pip install -r requirements-dev.txt pillow numpy
+.venv/bin/pip install -r requirements-dev.txt pillow numpy vosk sounddevice playwright opencv-python-headless edge-tts
+.venv/bin/playwright install chromium
 ./run-wren-qt.sh
 ```
 
