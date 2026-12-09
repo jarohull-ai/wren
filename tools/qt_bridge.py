@@ -125,6 +125,8 @@ DEFAULT_VOICE = "pl-PL-ZofiaNeural"
 _SPEAK_LOCK = threading.Lock()
 _SPEAK_PROCS: list[subprocess.Popen] = []
 _SPEAK_GEN = 0
+_SPEAK_ACTIVE = False
+_SPEAK_ENDED_AT = 0.0
 _LAST_NOTIFIED: dict[str, float] = {}
 
 
@@ -509,12 +511,26 @@ def _speak_worker(clean: str, vid: str, gen: int) -> None:
 
 
 def _speak_async(text: str, voice_id: str | None = None) -> None:
+    global _SPEAK_ACTIVE
     clean = _clean_tts_text(text)
     if not clean:
         return
     gen = _stop_speaking()
+    with _SPEAK_LOCK:
+        _SPEAK_ACTIVE = True
     vid = voice_id or _read_switches().get("tts_voice") or DEFAULT_VOICE
-    t = threading.Thread(target=_speak_worker, args=(clean, vid, gen), daemon=True)
+
+    def _run() -> None:
+        global _SPEAK_ACTIVE, _SPEAK_ENDED_AT
+        try:
+            _speak_worker(clean, vid, gen)
+        finally:
+            with _SPEAK_LOCK:
+                if gen == _SPEAK_GEN:
+                    _SPEAK_ACTIVE = False
+                    _SPEAK_ENDED_AT = time.monotonic()
+
+    t = threading.Thread(target=_run, daemon=True)
     t.start()
 
 
@@ -797,8 +813,8 @@ def _heartbeat_context_line() -> str:
                 )
             if sw.get("goose_hands", False):
                 cap_hints.append(
-                    "Live Terminal/Code Agent (Goose) is ON: when the user asks you to create/edit files, write scripts in workbench/, run tests, or run shell commands, "
-                    "NEVER say you will do it later — reply ONLY with [[DO: <clear concrete task>]] so the system executes it immediately."
+                    "Terminal/Code Agent (Goose) is available via [[DO: <task>]]: use it ONLY when the user explicitly asks to create/edit files, write code in workbench/, or run a shell command. "
+                    "NEVER use [[DO:...]] for normal conversation or if the user says not to run Goose."
                 )
             if sw.get("browser_web", False):
                 cap_hints.append(
@@ -887,8 +903,6 @@ def _handle_goose_do(task_text: str) -> dict:
     print(json.dumps({"ok": True, "cmd": "term_done", "exit_code": proc.returncode}, ensure_ascii=False), flush=True)
     out = "\n".join(collected[-25:]) if len(collected) > 25 else "\n".join(collected)
     reply = f"[Goose finished in {dt_ms / 1000.0:.1f}s]\n\n{out or '(no output)'}"
-    if sw.get("voice", False):
-        _speak_async("Done. I finished the terminal task.")
     return {
         "ok": True,
         "cmd": "chat",
@@ -953,7 +967,7 @@ def _handle_web_read(arg: str) -> dict:
             print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ Error: {exc}"}, ensure_ascii=False), flush=True)
             reply = f"[Web search error] {exc}"
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
-    print(json.dumps({"ok": True, "cmd": "term_end", "rc": 0, "latency_ms": dt_ms}, ensure_ascii=False), flush=True)
+    print(json.dumps({"ok": True, "cmd": "term_done", "rc": 0, "latency_ms": dt_ms}, ensure_ascii=False), flush=True)
     return {"ok": True, "cmd": "chat", "reply": reply, "model": "browser", "rule_only": True, "latency_ms": dt_ms}
 
 
@@ -1035,7 +1049,7 @@ def _handle_learn(topic: str) -> dict:
             err = res.get("error") or "No search results found."
             print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ {err}"}, ensure_ascii=False), flush=True)
             dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
-            print(json.dumps({"ok": True, "cmd": "term_end", "rc": 1, "latency_ms": dt_ms}, ensure_ascii=False), flush=True)
+            print(json.dumps({"ok": True, "cmd": "term_done", "rc": 1, "latency_ms": dt_ms}, ensure_ascii=False), flush=True)
             return {"ok": True, "cmd": "chat", "reply": f"[Learn error] {err}", "model": "learn", "rule_only": True, "latency_ms": dt_ms}
         print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Found {len(hits)} sources — synthesizing knowledge card..."}, ensure_ascii=False), flush=True)
         sources_md = "\n".join(f"- {h.get('title', '')}: {h.get('snippet', '')} ({h.get('url', '')})" for h in hits)
@@ -1069,7 +1083,7 @@ def _handle_learn(topic: str) -> dict:
         print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ Error: {exc}"}, ensure_ascii=False), flush=True)
         reply = f"[Learn error] {exc}"
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
-    print(json.dumps({"ok": True, "cmd": "term_end", "rc": 0, "latency_ms": dt_ms}, ensure_ascii=False), flush=True)
+    print(json.dumps({"ok": True, "cmd": "term_done", "rc": 0, "latency_ms": dt_ms}, ensure_ascii=False), flush=True)
     return {"ok": True, "cmd": "chat", "reply": reply, "model": "learn", "rule_only": False, "latency_ms": dt_ms}
 
 
@@ -1118,7 +1132,7 @@ def _handle_worker(task: str) -> dict:
         log_fn=lambda line: _emit({"ok": True, "cmd": "term_line", "line": line}),
     )
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
-    _emit({"ok": True, "cmd": "term_end", "rc": 0 if res.get("ok") else 1, "latency_ms": dt_ms})
+    _emit({"ok": True, "cmd": "term_done", "rc": 0 if res.get("ok") else 1, "latency_ms": dt_ms})
     if res.get("ok"):
         reply = f"**[Worker · {res['model']} · {res['gate']}]**\n\n{res['output']}"
     else:
@@ -1242,6 +1256,25 @@ def _handle_remind(arg: str) -> dict:
     return {"ok": True, "cmd": "chat", "reply": f"Reminder set for **`{hm}`**: {msg}", "model": "schedule", "rule_only": True, "latency_ms": 0.0}
 
 
+def _call_llm_raw(prompt: str, system_prompt: str | None = None) -> str:
+    """Call active LLM directly without polluting self/memories.json or dialogue_state.json."""
+    try:
+        from tools import cloud_api
+        route = brain.route("chat")
+        model = (route.get("model") or "").strip()
+        sys_p = system_prompt or "You are Wren, a helpful local Linux AI companion. Answer concisely in the user's language. Do NOT output any [[...]] tags."
+        if model.startswith("api:"):
+            res = cloud_api.chat(model, prompt, system_prompt=sys_p)
+            if res.get("ok"):
+                return (res.get("text") or res.get("reply") or "").strip()
+        res = ollama.generate(model=model or "gemma4:e4b-it-qat", user_text=prompt, system_prompt=sys_p, timeout_s=90)
+        if res.get("ok"):
+            return (res.get("text") or res.get("reply") or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
 def _handle_screen_ask(question: str) -> dict:
     sw = _read_switches()
     if not sw.get("screen", False):
@@ -1259,23 +1292,19 @@ def _handle_screen_ask(question: str) -> dict:
     try:
         subprocess.check_call(["grim", shot], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
         _emit({"ok": True, "cmd": "term_line", "line": f"✓ Captured screen -> {shot}"})
-        ocr = subprocess.check_output(["tesseract", shot, "stdout", "--psm", "6"], text=True, stderr=subprocess.DEVNULL, timeout=15).strip()
-        _emit({"ok": True, "cmd": "term_line", "line": f"✓ OCR extracted {len(ocr)} chars"})
-        from gui import chat as gui_chat
-        from tools import runner as _runner
-        orig_sys = _runner.SYSTEM_PROMPT
         try:
-            q = question.strip() or "Opisz krótko co widać na ekranie i czy jest tam jakiś błąd lub ważna informacja."
-            prompt = f"User asked about their current Linux screen: {q}\n\nOCR text captured from screen:\n{ocr[:2600]}"
-            res = gui_chat.chat_turn(prompt)
-            reply = res.get("reply") or f"Screen OCR ({len(ocr)} chars):\n{ocr[:1200]}"
-        finally:
-            _runner.SYSTEM_PROMPT = orig_sys
+            ocr = subprocess.check_output(["tesseract", shot, "stdout", "-l", "pol+eng", "--psm", "6"], text=True, stderr=subprocess.DEVNULL, timeout=15).strip()
+        except Exception:
+            ocr = subprocess.check_output(["tesseract", shot, "stdout", "--psm", "6"], text=True, stderr=subprocess.DEVNULL, timeout=15).strip()
+        _emit({"ok": True, "cmd": "term_line", "line": f"✓ OCR extracted {len(ocr)} chars"})
+        q = question.strip() or "Opisz krótko co widać na ekranie i czy jest tam jakiś błąd lub ważna informacja."
+        prompt = f"User asked about their current Linux screen: {q}\n\nOCR text captured from screen:\n{ocr[:2600]}"
+        reply = _call_llm_raw(prompt) or f"Screen OCR ({len(ocr)} chars):\n{ocr[:1200]}"
     except Exception as exc:
         _emit({"ok": True, "cmd": "term_line", "line": f"✗ Error: {exc}"})
         reply = f"[Screen error] {exc}"
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
-    _emit({"ok": True, "cmd": "term_end", "rc": 0, "latency_ms": dt_ms})
+    _emit({"ok": True, "cmd": "term_done", "rc": 0, "latency_ms": dt_ms})
     if reply and sw.get("voice", False):
         _speak_async(reply)
     return {"ok": True, "cmd": "chat", "reply": reply, "model": "screen", "rule_only": False, "latency_ms": dt_ms}
@@ -1454,64 +1483,48 @@ def _handle_chat(text: str) -> dict:
             except Exception:
                 pass
             reply = _re.sub(r"\[\[PLAN:\s*.+?\]\]", "", reply, flags=_re.S).strip()
-        m_web = _re.search(r"\[\[WEB:\s*(.+?)\]\]", reply)
-        m_gui = _re.search(r"\[\[GUI:\s*(.+?)\]\]", reply)
-        m_learn = _re.search(r"\[\[LEARN:\s*(.+?)\]\]", reply)
-        m_do = _re.search(r"\[\[DO:\s*(.+?)\]\]", reply)
-        m_worker = _re.search(r"\[\[WORKER:\s*(.+?)\]\]", reply)
-        m_gh = _re.search(r"\[\[GH:\s*(.+?)\]\]", reply)
-        m_drive = _re.search(r"\[\[DRIVE:\s*(.+?)\]\]", reply)
-        m_mail = _re.search(r"\[\[MAIL:\s*(.+?)\]\]", reply)
+        m_web = _re.search(r"\[\[WEB:\s*(.+?)\]\]", reply, _re.S)
+        m_gui = _re.search(r"\[\[GUI:\s*(.+?)\]\]", reply, _re.S)
+        m_learn = _re.search(r"\[\[LEARN:\s*(.+?)\]\]", reply, _re.S)
+        m_do = _re.search(r"\[\[DO:\s*(.+?)\]\]", reply, _re.S)
+        m_worker = _re.search(r"\[\[WORKER:\s*(.+?)\]\]", reply, _re.S)
+        m_gh = _re.search(r"\[\[GH:\s*(.+?)\]\]", reply, _re.S)
+        m_drive = _re.search(r"\[\[DRIVE:\s*(.+?)\]\]", reply, _re.S)
+        m_mail = _re.search(r"\[\[MAIL:\s*(.+?)\]\]", reply, _re.S)
         if m_gh and _read_switches().get("github_access", False):
             gh_res = _handle_gh(m_gh.group(1).strip())
-            _runner.SYSTEM_PROMPT = orig_sys
-            res = gui_chat.chat_turn(f"User asked: {text}\n\nGitHub result:\n{gh_res.get('reply', '')}\n\nAnswer concisely in user's language.")
-            reply = res.get("reply") or gh_res.get("reply") or ""
+            reply = _call_llm_raw(f"User asked: {text}\n\nGitHub result:\n{gh_res.get('reply', '')}\n\nAnswer concisely in user's language.") or gh_res.get("reply") or ""
         elif m_drive and _read_switches().get("gdrive_access", False):
             dr_res = _handle_drive(m_drive.group(1).strip())
-            _runner.SYSTEM_PROMPT = orig_sys
-            res = gui_chat.chat_turn(f"User asked: {text}\n\nGoogle Drive result:\n{dr_res.get('reply', '')}\n\nAnswer concisely in user's language.")
-            reply = res.get("reply") or dr_res.get("reply") or ""
+            reply = _call_llm_raw(f"User asked: {text}\n\nGoogle Drive result:\n{dr_res.get('reply', '')}\n\nAnswer concisely in user's language.") or dr_res.get("reply") or ""
         elif m_mail and (_read_switches().get("email_read_jaro", False) or _read_switches().get("email_read_wren", False)):
             mail_arg = m_mail.group(1).strip()
             if not mail_arg.lower().startswith("send"):
                 ml_res = _handle_mail(mail_arg)
-                _runner.SYSTEM_PROMPT = orig_sys
-                res = gui_chat.chat_turn(f"User asked: {text}\n\nEmail inbox result:\n{ml_res.get('reply', '')}\n\nAnswer concisely in user's language.")
-                reply = res.get("reply") or ml_res.get("reply") or ""
+                reply = _call_llm_raw(f"User asked: {text}\n\nEmail inbox result:\n{ml_res.get('reply', '')}\n\nAnswer concisely in user's language.") or ml_res.get("reply") or ""
         elif m_worker and _read_switches().get("subagent_worker", False):
             w_res = _handle_worker(m_worker.group(1).strip())
-            _runner.SYSTEM_PROMPT = orig_sys
             if w_res.get("escalate"):
-                followup = (
-                    f"User asked: {text}\n\nYour local Worker failed verification ({w_res.get('reply', '')[:400]}).\n"
-                    "Take over as Architect and answer the user directly in their language. Do NOT output [[WORKER:...]]."
-                )
+                followup = f"User asked: {text}\n\nLocal Worker failed verification ({w_res.get('reply', '')[:400]}). Answer the user directly in their language."
             else:
-                followup = (
-                    f"User asked: {text}\n\nVerified local Worker output:\n{w_res.get('reply', '')}\n\n"
-                    "Review briefly and present the final answer to the user in their language. Do NOT output [[WORKER:...]]."
-                )
-            res = gui_chat.chat_turn(followup)
-            reply = res.get("reply") or w_res.get("reply") or ""
+                followup = f"User asked: {text}\n\nVerified local Worker output:\n{w_res.get('reply', '')}\n\nPresent the final answer concisely in the user's language."
+            reply = _call_llm_raw(followup) or w_res.get("reply") or ""
         elif m_do and _read_switches().get("goose_hands", False):
             do_res = _handle_goose_do(m_do.group(1).strip())
-            reply = do_res.get("reply") or reply
+            reply = _call_llm_raw(
+                f"User asked: {text}\n\nTerminal agent (Goose) execution output:\n{(do_res.get('reply') or '')[:2200]}\n\n"
+                "Summarize what was done and the result concisely in the user's language."
+            ) or do_res.get("reply") or ""
         elif m_learn and _read_switches().get("browser_web", False):
             learn_res = _handle_learn(m_learn.group(1).strip())
             reply = learn_res.get("reply") or reply
         elif m_web and _read_switches().get("browser_web", False):
             web_res = _handle_web_read(m_web.group(1).strip())
-            _runner.SYSTEM_PROMPT = orig_sys
-            followup = (
-                f"User asked: {text}\n\nLive web result:\n{web_res.get('reply', '')}\n\n"
-                "Answer the user concisely in their language using this live web data. Do NOT output [[WEB:...]]."
-            )
-            res = gui_chat.chat_turn(followup)
-            reply = res.get("reply") or web_res.get("reply") or ""
+            reply = _call_llm_raw(f"User asked: {text}\n\nLive web result:\n{web_res.get('reply', '')}\n\nAnswer the user concisely in their language using this live web data.") or web_res.get("reply") or ""
         elif m_gui and _read_switches().get("app_control", False):
             gui_res = _handle_gui_control(m_gui.group(1).strip())
             reply = gui_res.get("reply") or reply
+        reply = _re.sub(r"\[\[(?:DO|WEB|GUI|LEARN|WORKER|GH|DRIVE|MAIL|PLAN):.*?\]\]", "", reply, flags=_re.S).strip()
     finally:
         _runner.SYSTEM_PROMPT = orig_sys
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
@@ -1567,7 +1580,13 @@ def _get_vosk_model():
 
 def _is_speaking() -> bool:
     with _SPEAK_LOCK:
-        return any(p.poll() is None for p in _SPEAK_PROCS)
+        if _SPEAK_ACTIVE:
+            return True
+        if any(p.poll() is None for p in _SPEAK_PROCS):
+            return True
+        if _SPEAK_ENDED_AT and (time.monotonic() - _SPEAK_ENDED_AT) < 1.5:
+            return True
+        return False
 
 
 def _record_and_transcribe_once(max_sec: float = 10.0, silence_sec: float = 1.4) -> str:
@@ -1683,7 +1702,7 @@ def _autonomous_worker() -> None:
             _emit({"ok": True, "cmd": "term_start", "task": f"Autonomy step {step}/{max_steps}"})
             res = auto_loop.run_one_cycle(step, _vault_dir(), _handle_goose_do, _handle_learn)
             _emit({"ok": True, "cmd": "term_line", "line": f"✓ Step {step} ({res.get('action', '')}): {res.get('summary', '')[:180]}"})
-            _emit({"ok": True, "cmd": "term_end", "rc": 0, "latency_ms": 0.0})
+            _emit({"ok": True, "cmd": "term_done", "rc": 0, "latency_ms": 0.0})
             for _ in range(interval):
                 time.sleep(1.0)
                 if not auto_loop.should_continue(step, max_steps):

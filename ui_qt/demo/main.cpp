@@ -32,9 +32,9 @@ int main(int argc, char **argv) {
     }
 
     QApplication app(argc, argv);
-    app.setApplicationName("astra-ui-template-demo");
+    app.setApplicationName("wren-qt");
     app.setOrganizationName("astra-ui-template-demo");
-    app.setDesktopFileName("astra-ui-template-demo");
+    app.setDesktopFileName("wren-qt");
     QQuickStyle::setStyle("Material");
 
     // The picker in settings writes here; "auto" follows Omarchy's own language.
