@@ -284,6 +284,33 @@ def verify_step_deterministic(
     return True, "Deterministic PASS (no errors detected)"
 
 
+def _build_watchdog_excerpt(fp: Path, max_lines: int = 120) -> str:
+    """Format a file excerpt for the local Watchdog without cutting off mid-file sections."""
+    lines = fp.read_text(encoding="utf-8", errors="ignore").splitlines()
+    total = len(lines)
+    try:
+        rel = fp.relative_to(BASE)
+    except Exception:
+        rel = fp.name
+    if total <= max_lines:
+        return f"--- {rel} ({total} lines, complete) ---\n" + "\n".join(lines)
+    head = lines[:70]
+    tail = lines[-30:]
+    mid = lines[70:-30]
+    outline = [
+        f"  L{71 + idx}: {ln.strip()}"
+        for idx, ln in enumerate(mid)
+        if re.match(r"^(?:#{1,3}\s+|class\s+|def\s+|async\s+def\s+)", ln.strip())
+    ][:30]
+    outline_txt = ("\n... [middle outline] ...\n" + "\n".join(outline) + "\n") if outline else "\n... [middle omitted] ...\n"
+    return (
+        f"--- {rel} ({total} lines total; showing 1-70 + outline + {total - 29}-{total}) ---\n"
+        + "\n".join(head)
+        + outline_txt
+        + "\n".join(tail)
+    )
+
+
 def run_local_watchdog(
     step_num: int,
     claimed_items: list[str],
@@ -306,14 +333,15 @@ def run_local_watchdog(
         excerpts = []
         for fp in sample_files[:2]:
             if fp.is_file() and fp.suffix in (".py", ".md"):
-                head = "\n".join(fp.read_text(encoding="utf-8", errors="ignore").splitlines()[:30])
-                excerpts.append(f"--- {fp.relative_to(BASE)} (first 30 lines) ---\n{head}")
+                excerpts.append(_build_watchdog_excerpt(fp, max_lines=120))
         ex_block = ("\n\n" + "\n\n".join(excerpts)) if excerpts else ""
         claimed_str = "; ".join(claimed_items) if claimed_items else "(no new checkbox marked)"
         sys_p = (
             "You are a strict, independent local Code Auditor (Watchdog). "
-            "Compare what the main agent CLAIMED to complete against the REAL disk ground truth and output. "
-            "Reject if a claimed deliverable is missing, trivial/stubbed, or tests failed. "
+            "Compare what the main agent CLAIMED to complete against the REAL disk ground truth, file excerpts, and output. "
+            "PASS if the claimed deliverable genuinely exists on disk with substantive real content/code and no test failures. "
+            "REJECT ONLY if a claimed deliverable is missing, trivial/stubbed (empty/pass-only), or tests/commands failed. "
+            "Never reject just because a long file is summarized with an outline. "
             "Reply ONLY in two lines:\n"
             "VERDICT: PASS  (or VERDICT: REJECT)\n"
             "REASON: <one concise factual sentence>"

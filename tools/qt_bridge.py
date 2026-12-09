@@ -1266,9 +1266,14 @@ def _working_memory_context() -> str:
     if hist:
         lines = [f"{m['who']}: {m['text'][:240]}" for m in hist[-6:]]
         parts.append("[Recent conversation turns:\n" + "\n".join(lines) + "\n]")
-    parts.append(
-        "[Working Memory is ON: to create or update your multi-step checklist in self/active_plan.md, include [[PLAN: <checklist>]] in your reply.]"
-    )
+    if _read_switches().get("autonomous_loop", False):
+        parts.append(
+            "[Autonomous Loop is ON: self/active_plan.md is managed by the loop. Do NOT emit [[PLAN: ...]] in casual chat unless the user explicitly asks to replace the plan.]"
+        )
+    else:
+        parts.append(
+            "[Working Memory is ON: to create or update your multi-step checklist in self/active_plan.md, include [[PLAN: <checklist>]] in your reply.]"
+        )
     return "\n".join(parts) + "\n"
 
 
@@ -1641,7 +1646,13 @@ def _handle_chat(text: str) -> dict:
         if m_plan and _read_switches().get("working_memory", True):
             try:
                 from tools import autonomous_loop as auto_loop
-                auto_loop.write_plan(m_plan.group(1).strip())
+                cand_plan = m_plan.group(1).strip()
+                cur_plan = auto_loop.read_plan()
+                cur_has_boxes = bool(_re.search(r"^\s*-\s*\[[ xX]\]", cur_plan, _re.M))
+                cand_boxes = _re.findall(r"^\s*-\s*\[[ xX]\]", cand_plan, _re.M)
+                # Protect active checkbox plans from casual 1-line chat overwrites
+                if not (cur_has_boxes and len(cand_boxes) < 2):
+                    auto_loop.write_plan(cand_plan)
             except Exception:
                 pass
             reply = _re.sub(r"\[\[PLAN:\s*.+?\]\]", "", reply, flags=_re.S).strip()

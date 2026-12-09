@@ -247,3 +247,15 @@ def test_deterministic_gate_catches_lies_and_stubs(tmp_path: Path, monkeypatch: 
     # 6. Rate limit error -> REJECT even if file exists
     ok, msg = al.verify_step_deterministic(prev_p, new_p, "DO: Implement mod.py", "Rate limit exceeded")
     assert ok is False and "rate limit" in msg.lower()
+
+    # 7. Watchdog excerpt keeps full <=120 line files and outlines >120 line files
+    md = wb / "DESIGN.md"
+    md.write_text("\n".join(f"line {i}" for i in range(1, 75)), encoding="utf-8")
+    ex_short = al._build_watchdog_excerpt(md, max_lines=120)
+    assert "74 lines, complete" in ex_short and "line 74" in ex_short
+
+    long_py = wb / "big.py"
+    long_lines = [f"x_{i} = {i}" for i in range(80)] + ["def important_fn():", "    return 42"] + [f"y_{i} = {i}" for i in range(60)]
+    long_py.write_text("\n".join(long_lines), encoding="utf-8")
+    ex_long = al._build_watchdog_excerpt(long_py, max_lines=120)
+    assert "middle outline" in ex_long and "def important_fn():" in ex_long and "y_59 = 59" in ex_long
