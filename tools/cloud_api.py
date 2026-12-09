@@ -51,8 +51,17 @@ PROVIDERS = {
 }
 
 
+def clean_key(api_key: str) -> str:
+    k = (api_key or "").strip().strip('"').strip("'")
+    if "=" in k and k.split("=", 1)[0].strip().isupper():
+        k = k.split("=", 1)[1].strip().strip('"').strip("'")
+    if k.lower().startswith("bearer "):
+        k = k[7:].strip()
+    return k
+
+
 def detect_provider(api_key: str) -> str | None:
-    k = (api_key or "").strip()
+    k = clean_key(api_key)
     if k.startswith("AIza"):
         return "gemini"
     if k.startswith("sk-ant-"):
@@ -96,11 +105,12 @@ def mask_key(k: str) -> str:
 
 
 def add_key(api_key: str) -> dict:
-    prov = detect_provider(api_key)
+    cleaned = clean_key(api_key)
+    prov = detect_provider(cleaned)
     if not prov:
         return {"ok": False, "error": "Unrecognized API key prefix (expected AIza..., sk-ant-..., sk-or-..., gsk_..., xai-..., or sk-...)."}
     data = _load_keys()
-    data[prov] = api_key.strip()
+    data[prov] = cleaned
     _save_keys(data)
     info = PROVIDERS[prov]
     return {"ok": True, "provider": prov, "label": info["label"], "default_model": f"api:{prov}:{info['default_model']}"}
