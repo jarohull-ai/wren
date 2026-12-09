@@ -708,12 +708,18 @@ def _heartbeat_context_line() -> str:
             al = ", ".join(d.get("alerts") or []) or "none"
             open_tasks = [t.get("text", "") for t in _read_tasks() if not t.get("done")]
             tasks_part = f"Open tasks ({len(open_tasks)}): " + "; ".join(open_tasks[:5]) if open_tasks else "Open tasks: none"
+            vdir = _vault_dir()
+            vnotes = _list_vault_notes(limit=20)
+            vault_part = (
+                f"Obsidian Vault ({vdir}, {len(vnotes)} notes): " + ", ".join(n["name"] for n in vnotes[:10])
+                if vnotes else f"Obsidian Vault ({vdir}): empty"
+            )
             return (
                 f"[Live system heartbeat: Time {now_str}, CPU {d.get('cpu_pct', 0)}%, "
                 f"RAM {d.get('ram_used_pct', 0)}% of {d.get('ram_total_gb', 0)}GB, "
                 f"Disk {d.get('disk_used_pct', 0)}% ({d.get('disk_free_gb', 0)}GB free), "
                 f"Battery {bat}, Model {d.get('active_model') or 'none'} "
-                f"({d.get('ollama_latency_ms', 0)}ms), Alerts: {al}, {tasks_part}]\n"
+                f"({d.get('ollama_latency_ms', 0)}ms), Alerts: {al}, {tasks_part}, {vault_part} (user can save notes via /note Title | Content or Vault tab)]\n"
             )
     except Exception:
         pass
