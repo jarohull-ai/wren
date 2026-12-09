@@ -90,13 +90,19 @@ def run_one_cycle(step_num: int, vault_dir: Path, run_do_fn, run_learn_fn) -> di
         "PLAN:\n<updated 3-5 line markdown checklist with [x] and [ ]>\n"
         "ACTION:\n<either DO: <concrete workbench task> OR LEARN: <topic>>\n"
     )
-    orig_sys = _runner.SYSTEM_PROMPT
+    reply = ""
     try:
-        res = gui_chat.chat_turn(prompt)
-    finally:
-        _runner.SYSTEM_PROMPT = orig_sys
-
-    reply = (res.get("reply") or "").strip()
+        from tools import qt_bridge as _qb
+        reply = (_qb._call_llm_raw(prompt) or "").strip()
+    except Exception:
+        reply = ""
+    if not reply:
+        orig_sys = _runner.SYSTEM_PROMPT
+        try:
+            res = gui_chat.chat_turn(prompt)
+            reply = (res.get("reply") or "").strip()
+        finally:
+            _runner.SYSTEM_PROMPT = orig_sys
     m_plan = re.search(r"PLAN:\s*(.+?)(?:\nACTION:|\Z)", reply, re.S)
     m_act = re.search(r"ACTION:\s*(.+)", reply, re.S)
     if m_plan:

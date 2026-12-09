@@ -914,6 +914,173 @@ def _handle_goose_do(task_text: str) -> dict:
     }
 
 
+def _normalize_search_query(query: str) -> str:
+    import re
+    # Replace hyphens inside compound terms (e.g. "mini-AGI" -> "mini AGI") so
+    # search engines do not treat "-AGI" as an exclusion operator.
+    return re.sub(r"(?<=\w)-(?=\w)", " ", (query or "").strip())
+
+
+def _query_keywords(query: str) -> set[str]:
+    import re
+    stop = {"the", "and", "for", "with", "from", "about", "what", "how", "jak", "jest", "dla", "oraz", "lub", "czy", "self"}
+    return {
+        w for w in re.findall(r"[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{3,}", (query or "").lower())
+        if w not in stop
+    }
+
+
+def _agent_web_search(query: str, max_hits: int = 6) -> tuple[list[dict], str]:
+    """Honeypot-resistant agent web search (zero API keys):
+    1) Tries tools.research.search(), filtering out Bing/anti-bot honeypot hits
+       that share zero query keywords.
+    2) Queries structured, bot-friendly free APIs (Wikipedia EN/PL, arXiv, GitHub)
+       so technical & encyclopedic searches always return real, verified URLs."""
+    import re
+    import urllib.parse
+    import urllib.request
+    import xml.etree.ElementTree as ET
+
+    clean_q = _normalize_search_query(query)
+    kws = _query_keywords(clean_q)
+    hits: list[dict] = []
+    seen_urls: set[str] = set()
+    sources_used: list[str] = []
+    hdr = {"User-Agent": "WrenResearch/1.0 (Linux; local AI companion)"}
+
+    def _add(title: str, snippet: str, url: str, src: str) -> None:
+        if not url or url in seen_urls:
+            return
+        seen_urls.add(url)
+        hits.append({"title": title.strip(), "snippet": snippet.strip()[:260], "url": url.strip(), "source": src})
+        if src not in sources_used:
+            sources_used.append(src)
+
+    # 1. Structured Wikipedia Query API (PL if Polish chars, always EN)
+    qp = urllib.parse.quote_plus(clean_q)
+    wiki_langs = ["pl", "en"] if re.search(r"[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]", clean_q) else ["en"]
+    for lang in wiki_langs:
+        try:
+            u = f"https://{lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch={qp}&srlimit=3&format=json"
+            with urllib.request.urlopen(urllib.request.Request(u, headers=hdr), timeout=6) as resp:
+                rows = json.loads(resp.read().decode("utf-8", errors="ignore")).get("query", {}).get("search", [])
+            for row in rows[:3]:
+                ttl = str(row.get("title") or "")
+                snip = re.sub(r"<[^>]+>", "", str(row.get("snippet") or ""))
+                wurl = f"https://{lang}.wikipedia.org/wiki/{urllib.parse.quote(ttl.replace(' ', '_'))}"
+                _add(f"{ttl} (Wikipedia {lang.upper()})", snip, wurl, f"Wikipedia-{lang.upper()}")
+        except Exception:
+            pass
+
+    # 2. arXiv Atom API (great for AI, CS, physics, math, architectures)
+    try:
+        u = f"https://export.arxiv.org/api/query?search_query=all:{qp}&max_results=3"
+        with urllib.request.urlopen(urllib.request.Request(u, headers=hdr), timeout=6) as resp:
+            root = ET.fromstring(resp.read())
+        ns = {"a": "http://www.w3.org/2005/Atom"}
+        for entry in root.findall("a:entry", ns)[:3]:
+            t_el = entry.find("a:title", ns)
+            s_el = entry.find("a:summary", ns)
+            i_el = entry.find("a:id", ns)
+            if t_el is not None and i_el is not None:
+                ttl = re.sub(r"\s+", " ", (t_el.text or "")).strip()
+                snip = re.sub(r"\s+", " ", (s_el.text or "")).strip() if s_el is not None else ""
+                _add(f"{ttl} (arXiv)", snip, (i_el.text or "").strip(), "arXiv")
+    except Exception:
+        pass
+
+    # 3. GitHub Repositories Search API (open-source implementations)
+    try:
+        u = f"https://api.github.com/search/repositories?q={qp}&per_page=2"
+        with urllib.request.urlopen(urllib.request.Request(u, headers=hdr), timeout=6) as resp:
+            items = json.loads(resp.read().decode("utf-8", errors="ignore")).get("items", [])
+        for it in items[:2]:
+            _add(
+                f"{it.get('full_name', '')} (GitHub)",
+                str(it.get("description") or ""),
+                str(it.get("html_url") or ""),
+                "GitHub",
+            )
+    except Exception:
+        pass
+
+    # 4. Upstream research.py fallback/supplement — keep only hits matching >= 1 query keyword
+    #    (filters out Bing anti-scraper honeypots like random car/maps pages).
+    if len(hits) < max_hits:
+        try:
+            from tools import research as wren_research
+            res = wren_research.search(clean_q)
+            if res.get("ok"):
+                src = str(res.get("source") or "web")
+                for h in (res.get("results") or []):
+                    blob = f"{h.get('title', '')} {h.get('snippet', '')} {h.get('url', '')}".lower()
+                    if not kws or any(k in blob for k in kws):
+                        _add(str(h.get("title") or ""), str(h.get("snippet") or ""), str(h.get("url") or ""), src)
+        except Exception:
+            pass
+
+    return hits[:max_hits], ", ".join(sources_used) or "web"
+
+
+def _find_lightpanda() -> str | None:
+    import shutil
+    found = shutil.which("lightpanda")
+    if found:
+        return found
+    cand = os.path.expanduser("~/.local/bin/lightpanda")
+    return cand if os.path.isfile(cand) and os.access(cand, os.X_OK) else None
+
+
+def _fetch_url_content(url: str, max_chars: int = 3200) -> tuple[str, str, str]:
+    """Fetch a URL using Lightpanda (fast headless agent browser -> Markdown)
+    when installed, falling back to Playwright Chromium."""
+    lp = _find_lightpanda()
+    if lp:
+        try:
+            proc = subprocess.run(
+                [
+                    lp, "fetch",
+                    "--dump", "markdown",
+                    "--dump-max-bytes", str(max_chars + 600),
+                    "--log-level", "fatal",
+                    "--log-filter", "-note",
+                    "--http-timeout", "12000",
+                    url,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=18,
+            )
+            if proc.returncode == 0 and (proc.stdout or "").strip():
+                lines = [
+                    ln for ln in proc.stdout.splitlines()
+                    if not ln.startswith("$time=")
+                ]
+                md = "\n".join(lines).strip()
+                if md:
+                    title = ""
+                    for ln in lines[:15]:
+                        s = ln.strip()
+                        if s.startswith("# "):
+                            title = s[2:].strip()
+                            break
+                    return "lightpanda", title, md[:max_chars]
+        except Exception:
+            pass
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.goto(url, wait_until="domcontentloaded", timeout=20000)
+            title = (page.title() or "").strip()
+            text = (page.inner_text("body") or "").strip()
+        finally:
+            browser.close()
+    snippet = "\n".join(line.strip() for line in text.splitlines() if line.strip())[:max_chars]
+    return "playwright", title, snippet
+
+
 def _handle_web_read(arg: str) -> dict:
     sw = _read_switches()
     if not sw.get("browser_web", False):
@@ -934,34 +1101,23 @@ def _handle_web_read(arg: str) -> dict:
         url = q
         print(json.dumps({"ok": True, "cmd": "term_line", "line": f"→ Opening {url}"}, ensure_ascii=False), flush=True)
         try:
-            from playwright.sync_api import sync_playwright
-            with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True)
-                try:
-                    page = browser.new_page()
-                    page.goto(url, wait_until="domcontentloaded", timeout=20000)
-                    title = (page.title() or "").strip()
-                    text = (page.inner_text("body") or "").strip()
-                finally:
-                    browser.close()
-            snippet = "\n".join(line.strip() for line in text.splitlines() if line.strip())[:2400]
-            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Loaded: {title or url} ({len(snippet)} chars)"}, ensure_ascii=False), flush=True)
-            reply = f"**[Web · {title or url}]**\n`{url}`\n\n{snippet}"
+            engine, title, snippet = _fetch_url_content(url, max_chars=2800)
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Loaded via {engine}: {title or url} ({len(snippet)} chars)"}, ensure_ascii=False), flush=True)
+            reply = f"**[Web ({engine}) · {title or url}]**\n`{url}`\n\n{snippet}"
         except Exception as exc:
             print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ Error: {exc}"}, ensure_ascii=False), flush=True)
             reply = f"[Browser error] {exc}"
     else:
-        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"→ Searching: {q}"}, ensure_ascii=False), flush=True)
+        search_q = _normalize_search_query(q)
+        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"→ Searching: {search_q}"}, ensure_ascii=False), flush=True)
         try:
-            from tools import research as wren_research
-            res = wren_research.search(q)
-            hits = (res.get("results") or [])[:6]
-            if res.get("ok") and hits:
+            hits, src_label = _agent_web_search(search_q, max_hits=6)
+            if hits:
                 lines = [f"- **{h.get('title', '')}**: {h.get('snippet', '')} ({h.get('url', '')})" for h in hits]
-                print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Found {len(hits)} results"}, ensure_ascii=False), flush=True)
+                print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Found {len(hits)} results ({src_label})"}, ensure_ascii=False), flush=True)
                 reply = f"**[Web Search · {q}]**\n\n" + "\n".join(lines)
             else:
-                err = res.get("error") or "No search results returned."
+                err = "No relevant search results returned."
                 print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ {err}"}, ensure_ascii=False), flush=True)
                 reply = f"[Web search error] {err}"
         except Exception as exc:
@@ -1041,31 +1197,37 @@ def _handle_learn(topic: str) -> dict:
     print(json.dumps({"ok": True, "cmd": "term_start", "task": f"Learn: {clean_topic}"}, ensure_ascii=False), flush=True)
     print(json.dumps({"ok": True, "cmd": "term_line", "line": f"→ Researching: {clean_topic}"}, ensure_ascii=False), flush=True)
     try:
-        from tools import research as wren_research
-        from gui import chat as gui_chat
-        from tools import runner as _runner
-        res = wren_research.search(clean_topic)
-        hits = (res.get("results") or [])[:6]
-        if not res.get("ok") or not hits:
-            err = res.get("error") or "No search results found."
+        search_q = _normalize_search_query(clean_topic)
+        hits, src_label = _agent_web_search(search_q, max_hits=6)
+        if not hits:
+            err = "No relevant search results found."
             print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ {err}"}, ensure_ascii=False), flush=True)
             dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
             print(json.dumps({"ok": True, "cmd": "term_done", "rc": 1, "latency_ms": dt_ms}, ensure_ascii=False), flush=True)
             return {"ok": True, "cmd": "chat", "reply": f"[Learn error] {err}", "model": "learn", "rule_only": True, "latency_ms": dt_ms}
-        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Found {len(hits)} sources — synthesizing knowledge card..."}, ensure_ascii=False), flush=True)
+        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Found {len(hits)} sources ({src_label})"}, ensure_ascii=False), flush=True)
         sources_md = "\n".join(f"- {h.get('title', '')}: {h.get('snippet', '')} ({h.get('url', '')})" for h in hits)
-        orig_sys = _runner.SYSTEM_PROMPT
-        try:
-            prompt = (
-                f"Create a concise, structured Markdown knowledge note about: {clean_topic}\n"
-                "Write in the same language as the topic. Include: 1) Short overview, 2) Key facts/concepts, 3) Practical notes.\n"
-                "Do NOT output [[WEB:...]] or [[LEARN:...]].\n\n"
-                f"Sources:\n{sources_md}"
-            )
-            synth = gui_chat.chat_turn(prompt)
-            body = (synth.get("reply") or "").strip() or sources_md
-        finally:
-            _runner.SYSTEM_PROMPT = orig_sys
+        deep_parts = []
+        if _find_lightpanda():
+            for h in hits[:2]:
+                u = (h.get("url") or "").strip()
+                if u.startswith(("http://", "https://")):
+                    try:
+                        _, ttl, md = _fetch_url_content(u, max_chars=1400)
+                        if md:
+                            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Read via lightpanda: {ttl or u[:60]} ({len(md)} chars)"}, ensure_ascii=False), flush=True)
+                            deep_parts.append(f"### {ttl or h.get('title', u)}\nURL: {u}\n{md}")
+                    except Exception:
+                        pass
+        deep_ctx = ("\n\nFull page excerpts:\n" + "\n\n".join(deep_parts)) if deep_parts else ""
+        print(json.dumps({"ok": True, "cmd": "term_line", "line": "→ Synthesizing knowledge card..."}, ensure_ascii=False), flush=True)
+        prompt = (
+            f"Create a concise, structured Markdown knowledge note about: {clean_topic}\n"
+            "Write in the same language as the topic. Include: 1) Short overview, 2) Key facts/concepts, 3) Practical notes.\n"
+            "Ignore any irrelevant search hits. Do NOT output [[WEB:...]] or [[LEARN:...]].\n\n"
+            f"Search results:\n{sources_md}{deep_ctx}"
+        )
+        body = _call_llm_raw(prompt) or sources_md
         slug = re.sub(r"[^a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ_-]+", "-", clean_topic).strip("-")[:60] or "topic"
         rel = f"Wren-Knowledge/{slug}.md"
         p = _safe_vault_path(rel)
