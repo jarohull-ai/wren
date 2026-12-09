@@ -331,6 +331,7 @@ def verify_step_deterministic(
     new_plan: str,
     action: str,
     result_text: str,
+    changed_files: list[Path] | None = None,
 ) -> tuple[bool, str]:
     """Zero-token ground-truth gate verifying real disk state, imports, and real pytest execution."""
     res_low = (result_text or "").lower()
@@ -386,6 +387,24 @@ def verify_step_deterministic(
             if len(non_empty) < 5:
                 return False, f"Claimed note `{p.relative_to(BASE)}` has only {len(non_empty)} line(s) — too brief/stub"
             verified_notes.append(f"{p.relative_to(BASE)} ({len(non_empty)} lines)")
+
+    # Validate every newly changed Python file, not only paths named by the
+    # planner.  This catches syntax errors in collateral files (for example a
+    # broken helper created during the same Goose run) before any [x] transition.
+    for p in changed_files or []:
+        if not p.is_file() or p.suffix != ".py":
+            continue
+        if p in paths:
+            continue
+        ok_py, detail = _check_python_substance(p)
+        if not ok_py:
+            return False, detail
+        verified_notes.append(detail)
+        if p.name.startswith("test_"):
+            ok_pt, pt_detail = _run_deterministic_pytest(p)
+            if not ok_pt:
+                return False, pt_detail
+            verified_notes.append(pt_detail)
 
     if verified_notes:
         return True, "Deterministic PASS (" + ", ".join(verified_notes[:4]) + ")"
@@ -693,7 +712,10 @@ def run_one_cycle(
 
     # Verification is deterministic and token-free.  Models may propose or
     # execute work, but never decide PASS/REJECT or mutate checklist state.
-    ok_det, det_msg = verify_step_deterministic(prev_plan, proposed_plan, action, summary)
+    _, changed_after = collect_workbench_ground_truth()
+    ok_det, det_msg = verify_step_deterministic(
+        prev_plan, proposed_plan, action, summary, changed_files=changed_after
+    )
     if not ok_det:
         audit_note = f"REJECT — {det_msg}"
         _log(f"✗ {audit_note} (keeping plan unchecked)")

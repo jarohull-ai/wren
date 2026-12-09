@@ -244,6 +244,19 @@ def test_deterministic_gate_catches_lies_and_stubs(tmp_path: Path, monkeypatch: 
     ok, msg = al.verify_step_deterministic(prev_p, new_p, "DO: Implement mod.py", "2 passed in 0.1s")
     assert ok is True and "PASS" in msg
 
+    # A changed collateral Python file must also be validated even when the
+    # planner's action names only the primary implementation file.
+    collateral = wb / "collateral.py"
+    collateral.write_text("def broken(:\n    return 1\n", encoding="utf-8")
+    ok, msg = al.verify_step_deterministic(
+        prev_p,
+        new_p,
+        "DO: Implement mod.py",
+        "2 passed in 0.1s",
+        changed_files=[mod, collateral],
+    )
+    assert ok is False and "SyntaxError" in msg
+
     # 6. Rate limit error -> REJECT even if file exists
     ok, msg = al.verify_step_deterministic(prev_p, new_p, "DO: Implement mod.py", "Rate limit exceeded")
     assert ok is False and "rate limit" in msg.lower()
