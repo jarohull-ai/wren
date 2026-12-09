@@ -1,5 +1,5 @@
 # ASTRA UI template - demo application.
-QT += core gui qml quick quickcontrols2
+QT += core gui widgets qml quick quickcontrols2
 CONFIG += c++17 release
 TARGET = wren-qt
 
