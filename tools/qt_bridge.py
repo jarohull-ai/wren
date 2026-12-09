@@ -876,12 +876,17 @@ def _handle_goose_do(task_text: str) -> dict:
     (BASE / "workbench").mkdir(parents=True, exist_ok=True)
     print(json.dumps({"ok": True, "cmd": "term_start", "task": task_text}, ensure_ascii=False), flush=True)
     env = dict(os.environ)
+    venv_bin = BASE / ".venv" / "bin"
+    if venv_bin.is_dir():
+        env["PATH"] = f"{venv_bin}{os.pathsep}{env.get('PATH', '')}"
+        env["VIRTUAL_ENV"] = str(BASE / ".venv")
     env["GOOSE_MODE"] = "auto"
     env["NO_COLOR"] = "1"
     goose_prompt = (
         "Context: You are executing a local Linux task on behalf of Wren, a local AI companion on Arch Linux (Omarchy/Hyprland). "
         "Always use non-interactive standard Linux CLI tools (uptime, free -h, df -h, ps, ss, systemctl) — never htop, top, or less. "
         "SAFETY: NEVER run sudo, pacman, or touch /etc/ or sudoers; prefer LC_ALL=C and python3/awk over bc. "
+        "TOKEN EFFICIENCY: Python & pytest are already on PATH via .venv; avoid cat-ing entire large files (>200 lines) — use grep, head/tail, or targeted line ranges so you stay well within token/min limits. "
         "Execute commands directly instead of just printing them, and be concise.\nTask: " + task_text
     )
     proc = subprocess.Popen(
