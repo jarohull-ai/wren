@@ -1865,9 +1865,17 @@ def _autonomous_worker() -> None:
                 continue
             step += 1
             _emit({"ok": True, "cmd": "term_start", "task": f"Autonomy step {step}/{max_steps}"})
-            res = auto_loop.run_one_cycle(step, _vault_dir(), _handle_goose_do, _handle_learn, _handle_worker)
-            _emit({"ok": True, "cmd": "term_line", "line": f"✓ Step {step} ({res.get('action', '')}): {res.get('summary', '')[:180]}"})
-            _emit({"ok": True, "cmd": "term_done", "rc": 0, "latency_ms": 0.0})
+            res = auto_loop.run_one_cycle(
+                step,
+                _vault_dir(),
+                _handle_goose_do,
+                _handle_learn,
+                _handle_worker,
+                log_fn=lambda ln: _emit({"ok": True, "cmd": "term_line", "line": ln}),
+            )
+            badge = "✓" if res.get("ok") else "✗"
+            _emit({"ok": True, "cmd": "term_line", "line": f"{badge} Step {step} ({res.get('action', '')[:90]}): {res.get('audit', '')[:160]}"})
+            _emit({"ok": True, "cmd": "term_done", "rc": 0 if res.get("ok") else 1, "latency_ms": 0.0})
             for _ in range(interval):
                 time.sleep(1.0)
                 if not auto_loop.should_continue(step, max_steps):

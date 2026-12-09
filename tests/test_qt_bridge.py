@@ -180,4 +180,68 @@ def test_autonomous_loop_safety_and_journal(tmp_path: Path):
     assert "Step 1" in recent and "Step 2" in recent
     assert last_act == "DO: pytest workbench/test_hello.py"
     assert al.is_stub_shortcut('DO: python3 -c "open(\'x.py\', \'w\').write(\'# stub\')"') is True
+    assert al.is_stub_shortcut("DO: cd workbench/wren-lab && pytest") is True
+    assert al.is_stub_shortcut("DO: echo hi > workbench/a.md") is True
     assert al.is_stub_shortcut("DO: Implement full EpisodicConsolidator class and run pytest") is False
+
+
+def test_deterministic_gate_catches_lies_and_stubs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from tools import autonomous_loop as al
+
+    monkeypatch.setattr(al, "BASE", tmp_path)
+    monkeypatch.setattr(al, "WORKBENCH_DIR", tmp_path / "workbench")
+    wb = tmp_path / "workbench" / "wren-lab" / "tools"
+    wb.mkdir(parents=True)
+
+    prev_p = "- [ ] Implement workbench/wren-lab/tools/mod.py"
+    new_p = "- [x] Implement workbench/wren-lab/tools/mod.py"
+
+    # 1. Missing file claimed [x] -> REJECT
+    ok, msg = al.verify_step_deterministic(prev_p, new_p, "DO: Implement mod.py", "ok")
+    assert ok is False and "does not exist" in msg
+
+    # 2. Stub file (pass-only / short) -> REJECT
+    mod = wb / "mod.py"
+    mod.write_text("# stub\ndef run():\n    pass\n", encoding="utf-8")
+    ok, msg = al.verify_step_deterministic(prev_p, new_p, "DO: Implement mod.py", "ok")
+    assert ok is False and "stub" in msg.lower()
+
+    # 3. 12 lines of pass-only functions -> REJECT
+    mod.write_text(
+        "class Foo:\n"
+        "    def a(self):\n        pass\n"
+        "    def b(self):\n        pass\n"
+        "    def c(self):\n        pass\n"
+        "    def d(self):\n        assert True\n"
+        "    def e(self):\n        ...\n",
+        encoding="utf-8",
+    )
+    ok, msg = al.verify_step_deterministic(prev_p, new_p, "DO: Implement mod.py", "ok")
+    assert ok is False and "stub" in msg.lower()
+
+    # 4. SyntaxError -> REJECT
+    mod.write_text("def broken(:\n" + "x = 1\n" * 12, encoding="utf-8")
+    ok, msg = al.verify_step_deterministic(prev_p, new_p, "DO: Implement mod.py", "ok")
+    assert ok is False and "SyntaxError" in msg
+
+    # 5. Real implementation -> PASS
+    mod.write_text(
+        "def deduplicate(rows: list[dict]) -> list[dict]:\n"
+        "    seen = set()\n"
+        "    out = []\n"
+        "    for row in rows:\n"
+        "        key = str(row.get('text', '')).strip().lower()\n"
+        "        if key and key not in seen:\n"
+        "            seen.add(key)\n"
+        "            out.append(row)\n"
+        "    return out\n\n"
+        "def count_live(rows: list[dict]) -> int:\n"
+        "    return sum(1 for r in rows if r.get('status') == 'live')\n",
+        encoding="utf-8",
+    )
+    ok, msg = al.verify_step_deterministic(prev_p, new_p, "DO: Implement mod.py", "2 passed in 0.1s")
+    assert ok is True and "PASS" in msg
+
+    # 6. Rate limit error -> REJECT even if file exists
+    ok, msg = al.verify_step_deterministic(prev_p, new_p, "DO: Implement mod.py", "Rate limit exceeded")
+    assert ok is False and "rate limit" in msg.lower()

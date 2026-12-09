@@ -2,18 +2,21 @@
 
 Runs only when the ``autonomous_loop`` switch is ON in ``self/switches.json``
 and stops immediately when the switch is turned OFF or ``self/STOP_AUTONOMY``
-exists. Uses ``self/active_plan.md`` as persistent working memory across turns
-and logs every step + reflection to ``Wren-Knowledge/Autonomy-Journal.md``.
+exists. Uses ``self/active_plan.md`` as persistent working memory across turns,
+verifies every step with a zero-token deterministic gate + optional local
+Ollama Watchdog (``gemma3:4b``), and logs every step + audit verdict to
+``Wren-Knowledge/Autonomy-Journal.md``.
 """
 
 from __future__ import annotations
 
+import ast
 import json
-import os
 import re
 import subprocess
 import time
 from pathlib import Path
+from typing import Callable
 
 BASE = Path(__file__).resolve().parent.parent
 SWITCHES_PATH = BASE / "self" / "switches.json"
@@ -41,6 +44,21 @@ BLOCKED_PATTERNS = (
     r"\bgit\s+reset\s+--hard\b",
 )
 
+_RAW_SHELL_PREFIXES = (
+    "cd ",
+    "python ",
+    "python3 ",
+    "echo ",
+    "cat ",
+    "touch ",
+    "mkdir ",
+    "ls ",
+    "git ",
+    "bash ",
+    "sh ",
+    "./",
+)
+
 
 def is_safe_task(text: str) -> tuple[bool, str]:
     low = (text or "").lower()
@@ -53,7 +71,7 @@ def is_safe_task(text: str) -> tuple[bool, str]:
 def read_plan() -> str:
     try:
         if PLAN_PATH.exists():
-            return PLAN_PATH.read_text(encoding="utf-8").strip()[:2000]
+            return PLAN_PATH.read_text(encoding="utf-8").strip()[:2500]
     except Exception:
         pass
     return ""
@@ -62,6 +80,262 @@ def read_plan() -> str:
 def write_plan(content: str) -> None:
     PLAN_PATH.parent.mkdir(parents=True, exist_ok=True)
     PLAN_PATH.write_text((content or "").strip() + "\n", encoding="utf-8")
+
+
+def _norm_action(act: str) -> str:
+    return re.sub(r"\s+", " ", (act or "").strip().lower())
+
+
+def is_stub_shortcut(action: str) -> bool:
+    """Detect raw shell commands or placeholder stub writes in DO: actions."""
+    low = (action or "").strip().lower()
+    if not low.startswith("do:"):
+        return False
+    body = low[3:].strip()
+    if not body:
+        return True
+    if any(body.startswith(pfx) for pfx in _RAW_SHELL_PREFIXES):
+        return True
+    if re.search(r"\bpython3?\s+-c\b", body):
+        return True
+    if "stub" in body and any(k in body for k in ("create", "add", "write", "make")):
+        return True
+    return False
+
+
+def _line_count(path: Path) -> int:
+    try:
+        return sum(1 for _ in path.open("r", encoding="utf-8", errors="ignore"))
+    except Exception:
+        return 0
+
+
+def collect_workbench_ground_truth() -> tuple[str, list[Path]]:
+    """Collect factual disk state of workbench/ (including sub-repo git status & line counts)."""
+    WORKBENCH_DIR.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = []
+    changed_files: list[Path] = []
+
+    top_files = sorted(
+        p for p in WORKBENCH_DIR.iterdir()
+        if not p.name.startswith(".") and p.name != "__pycache__"
+    )[:25]
+    top_desc = [
+        f"{p.name}/" if p.is_dir() else f"{p.name} ({_line_count(p)} lines)"
+        for p in top_files
+    ]
+    lines.append("workbench/ entries: " + (", ".join(top_desc) if top_desc else "(empty)"))
+
+    for sub in top_files:
+        if not sub.is_dir() or not (sub / ".git").exists():
+            continue
+        rel_sub = sub.relative_to(BASE)
+        try:
+            st = subprocess.check_output(
+                ["git", "-C", str(sub), "status", "--short"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=4,
+            ).strip()
+        except Exception:
+            st = ""
+        try:
+            gl = subprocess.check_output(
+                ["git", "-C", str(sub), "log", "-n", "3", "--oneline"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=4,
+            ).strip()
+        except Exception:
+            gl = ""
+
+        st_lines = []
+        for ln in st.splitlines():
+            fname = ln[3:].strip().strip('"')
+            if not fname or fname in (".venv", "__pycache__") or fname.startswith(".pytest_cache"):
+                continue
+            fpath = sub / fname
+            if fpath.is_file():
+                changed_files.append(fpath)
+                st_lines.append(f"{ln[:2].strip() or '??'} {fname} ({_line_count(fpath)} lines)")
+            else:
+                st_lines.append(ln.strip())
+
+        lines.append(f"Sub-repo {rel_sub}/ git status: " + ("; ".join(st_lines[:15]) if st_lines else "(clean)"))
+        if gl:
+            lines.append(f"Sub-repo {rel_sub}/ recent commits:\n" + "\n".join("  " + x for x in gl.splitlines()))
+
+    return "\n".join(lines), changed_files
+
+
+def _newly_checked_items(prev_plan: str, new_plan: str) -> list[str]:
+    prev_unchecked = {
+        re.sub(r"^\s*[-*]\s*\[\s*\]\s*", "", ln).strip()
+        for ln in (prev_plan or "").splitlines()
+        if re.match(r"^\s*[-*]\s*\[\s*\]\s*", ln)
+    }
+    newly = []
+    for ln in (new_plan or "").splitlines():
+        if re.match(r"^\s*[-*]\s*\[[xX]\]\s*", ln):
+            body = re.sub(r"^\s*[-*]\s*\[[xX]\]\s*", "", ln).strip()
+            if body in prev_unchecked or not prev_plan:
+                newly.append(body)
+    return newly
+
+
+def _extract_workbench_paths(text: str) -> list[Path]:
+    found: list[Path] = []
+    seen: set[str] = set()
+    for m in re.finditer(r"(workbench/[a-zA-Z0-9_./-]+\.(?:py|md|json|txt))", text or ""):
+        rel = m.group(1).rstrip(".,;:`'\")")
+        if rel in seen:
+            continue
+        seen.add(rel)
+        found.append(BASE / rel)
+    return found
+
+
+def _check_python_substance(path: Path) -> tuple[bool, str]:
+    """Verify a Python file compiles cleanly and is not a trivial pass/stub placeholder."""
+    try:
+        src = path.read_text(encoding="utf-8", errors="replace")
+    except Exception as exc:
+        return False, f"Cannot read {path.relative_to(BASE)}: {exc}"
+    try:
+        tree = ast.parse(src, filename=str(path))
+    except SyntaxError as exc:
+        return False, f"SyntaxError in {path.relative_to(BASE)} line {exc.lineno}: {exc.msg}"
+
+    code_lines = [
+        ln for ln in src.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    if len(code_lines) < 10:
+        return False, f"{path.relative_to(BASE)} has only {len(code_lines)} non-comment line(s) — looks like a stub"
+
+    # Reject files where every function body is solely pass / ... / docstring / literal `assert True`
+    funcs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    if funcs:
+        non_trivial = 0
+        for fn in funcs:
+            stmts = [
+                s for s in fn.body
+                if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))
+            ]
+            if not stmts:
+                continue
+            all_pass_or_true = all(
+                isinstance(s, ast.Pass)
+                or (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and s.value.value is Ellipsis)
+                or (isinstance(s, ast.Assert) and isinstance(s.test, ast.Constant) and s.test.value is True)
+                for s in stmts
+            )
+            if not all_pass_or_true:
+                non_trivial += 1
+        if non_trivial == 0:
+            return False, f"{path.relative_to(BASE)} contains only trivial pass/assert True stub function(s)"
+
+    return True, f"{path.relative_to(BASE)} ({len(code_lines)} code lines, AST OK)"
+
+
+def verify_step_deterministic(
+    prev_plan: str,
+    new_plan: str,
+    action: str,
+    result_text: str,
+) -> tuple[bool, str]:
+    """Zero-token ground-truth gate verifying real disk state and execution output."""
+    res_low = (result_text or "").lower()
+    if "rate limit exceeded" in res_low or "quota exceeded" in res_low:
+        return False, "API rate limit / quota exceeded during step execution"
+    if "error: file or directory not found" in res_low:
+        return False, "Test/command reported file or directory not found"
+    if re.search(r"\b\d+\s+failed\b", res_low) and not re.search(r"\b0\s+failed\b", res_low):
+        # Allow if a later rerun in the same Goose session passed cleanly with no failures
+        last_summary = re.findall(r"=+\s*([0-9]+\s+(?:passed|failed)[^=]*)=+", res_low)
+        if not last_summary or "failed" in last_summary[-1]:
+            return False, "Test suite reported failures in step output"
+
+    newly = _newly_checked_items(prev_plan, new_plan)
+    check_text = "\n".join(newly) if newly else (action or "")
+    paths = _extract_workbench_paths(check_text)
+
+    # Ignore read-only reference files like LAB_MISSION.md or forever_memory.py when checking new artifacts
+    verified_notes: list[str] = []
+    for p in paths:
+        if p.name in ("LAB_MISSION.md", "forever_memory.py", "test_qt_bridge.py"):
+            continue
+        if not p.is_file():
+            return False, f"Claimed file `{p.relative_to(BASE)}` does not exist on disk"
+        if p.suffix == ".py":
+            ok_py, detail = _check_python_substance(p)
+            if not ok_py:
+                return False, detail
+            verified_notes.append(detail)
+        elif p.suffix == ".md":
+            non_empty = [ln for ln in p.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+            if len(non_empty) < 5:
+                return False, f"Claimed note `{p.relative_to(BASE)}` has only {len(non_empty)} line(s) — too brief/stub"
+            verified_notes.append(f"{p.relative_to(BASE)} ({len(non_empty)} lines)")
+
+    if verified_notes:
+        return True, "Deterministic PASS (" + ", ".join(verified_notes[:4]) + ")"
+    return True, "Deterministic PASS (no errors detected)"
+
+
+def run_local_watchdog(
+    step_num: int,
+    claimed_items: list[str],
+    action: str,
+    ground_truth: str,
+    result_text: str,
+    sample_files: list[Path],
+) -> tuple[bool, str]:
+    """Independent local Ollama Auditor/Watchdog (0 cloud tokens).
+
+    Uses the local GPU worker model (e.g. gemma3:4b) to cross-check claimed
+    progress against real disk ground truth and code excerpts.
+    """
+    try:
+        from tools import micro_swarm, ollama
+        ping = ollama.ping(timeout=2)
+        if not ping.get("ok"):
+            return True, "Watchdog skipped (local Ollama offline)"
+        model = micro_swarm.pick_worker_model()
+        excerpts = []
+        for fp in sample_files[:2]:
+            if fp.is_file() and fp.suffix in (".py", ".md"):
+                head = "\n".join(fp.read_text(encoding="utf-8", errors="ignore").splitlines()[:30])
+                excerpts.append(f"--- {fp.relative_to(BASE)} (first 30 lines) ---\n{head}")
+        ex_block = ("\n\n" + "\n\n".join(excerpts)) if excerpts else ""
+        claimed_str = "; ".join(claimed_items) if claimed_items else "(no new checkbox marked)"
+        sys_p = (
+            "You are a strict, independent local Code Auditor (Watchdog). "
+            "Compare what the main agent CLAIMED to complete against the REAL disk ground truth and output. "
+            "Reject if a claimed deliverable is missing, trivial/stubbed, or tests failed. "
+            "Reply ONLY in two lines:\n"
+            "VERDICT: PASS  (or VERDICT: REJECT)\n"
+            "REASON: <one concise factual sentence>"
+        )
+        user_p = (
+            f"Step {step_num}\n"
+            f"Claimed completed item(s): {claimed_str}\n"
+            f"Action executed: {action}\n\n"
+            f"Real disk ground truth:\n{ground_truth}\n"
+            f"{ex_block}\n\n"
+            f"Execution output tail:\n{(result_text or '')[-900:]}"
+        )
+        res = ollama.generate(model=model, user_text=user_p, system_prompt=sys_p, timeout_s=45)
+        if not res.get("ok"):
+            return True, f"Watchdog skipped ({res.get('error', 'ollama error')})"
+        out = (res.get("text") or res.get("reply") or "").strip()
+        m_v = re.search(r"VERDICT:\s*(PASS|REJECT)", out, re.I)
+        m_r = re.search(r"REASON:\s*(.+)", out, re.I)
+        verdict = m_v.group(1).upper() if m_v else "PASS"
+        reason = m_r.group(1).strip().splitlines()[0][:200] if m_r else out[:160].replace("\n", " ")
+        return (verdict != "REJECT"), f"Watchdog [{model}] {verdict}: {reason}"
+    except Exception as exc:
+        return True, f"Watchdog skipped ({exc})"
 
 
 def read_recent_journal(vault_dir: Path, max_entries: int = 3) -> tuple[str, str]:
@@ -81,25 +355,30 @@ def read_recent_journal(vault_dir: Path, max_entries: int = 3) -> tuple[str, str
         for ent in recent:
             m_hdr = re.search(r"^##\s*(.+)$", ent, re.M)
             m_act = re.search(r"\*\*Action:\*\*\s*(.+)$", ent, re.M)
+            m_aud = re.search(r"\*\*Audit:\*\*\s*(.+)$", ent, re.M)
             m_res = re.search(r"\*\*Result:\*\*\s*\n(.+)", ent, re.S)
             hdr = m_hdr.group(1).strip() if m_hdr else "Step"
             act = m_act.group(1).strip() if m_act else ""
-            res_snip = re.sub(r"\s+", " ", m_res.group(1).strip())[:220] if m_res else ""
+            aud = m_aud.group(1).strip() if m_aud else ""
+            res_snip = re.sub(r"\s+", " ", m_res.group(1).strip())[:180] if m_res else ""
             if act:
                 last_action = act
-            lines.append(f"- {hdr} | Action: {act} | Result: {res_snip}")
+            aud_part = f" | Audit: {aud}" if aud else ""
+            lines.append(f"- {hdr} | Action: {act}{aud_part} | Result: {res_snip}")
         return "\n".join(lines), last_action
     except Exception:
         return "", ""
 
 
-def append_journal(vault_dir: Path, step_num: int, goal: str, result: str) -> Path:
+def append_journal(vault_dir: Path, step_num: int, goal: str, result: str, audit: str = "") -> Path:
     jdir = vault_dir / "Wren-Knowledge"
     jdir.mkdir(parents=True, exist_ok=True)
     jpath = jdir / "Autonomy-Journal.md"
+    audit_line = f"**Audit:** {audit}\n\n" if audit else ""
     entry = (
         f"\n## Step {step_num} — {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
         f"**Action:** {goal}\n\n"
+        f"{audit_line}"
         f"**Result:**\n{result[:1200]}\n"
     )
     with jpath.open("a", encoding="utf-8") as f:
@@ -107,25 +386,6 @@ def append_journal(vault_dir: Path, step_num: int, goal: str, result: str) -> Pa
             f.write("# Wren Autonomy Journal\n")
         f.write(entry)
     return jpath
-
-
-def _norm_action(act: str) -> str:
-    return re.sub(r"\s+", " ", (act or "").strip().lower())
-
-
-def is_stub_shortcut(action: str) -> bool:
-    """Detect lazy shell one-liners or placeholder stub writes in DO: actions."""
-    low = (action or "").strip().lower()
-    if not low.startswith("do:"):
-        return False
-    body = low[3:].strip()
-    if re.search(r"\bpython3?\s+-c\b", body) and any(k in body for k in ("open(", "write(", "stub", "pass")):
-        return True
-    if re.search(r"\b(echo|cat)\b.*>\s*\S+\.(py|md)", body) and len(body) < 220:
-        return True
-    if "stub" in body and ("create" in body or "add" in body or "write" in body):
-        return True
-    return False
 
 
 def _call_planner_llm(prompt: str) -> str:
@@ -146,11 +406,23 @@ def _call_planner_llm(prompt: str) -> str:
         _runner.SYSTEM_PROMPT = orig_sys
 
 
-def run_one_cycle(step_num: int, vault_dir: Path, run_do_fn, run_learn_fn, run_worker_fn=None) -> dict:
+def run_one_cycle(
+    step_num: int,
+    vault_dir: Path,
+    run_do_fn,
+    run_learn_fn,
+    run_worker_fn=None,
+    log_fn: Callable[[str], None] | None = None,
+) -> dict:
+    def _log(msg: str) -> None:
+        if log_fn:
+            log_fn(msg)
+
     WORKBENCH_DIR.mkdir(parents=True, exist_ok=True)
-    wb_files = sorted(p.name for p in WORKBENCH_DIR.iterdir() if not p.name.startswith("."))[:25]
-    plan = read_plan() or "(no active plan yet — create a concrete 3-4 step engineering goal in workbench/)"
+    prev_plan = read_plan()
+    plan = prev_plan or "(no active plan yet — create a concrete 3-4 step engineering goal in workbench/)"
     recent_journal, last_action = read_recent_journal(vault_dir, max_entries=3)
+    ground_truth_before, _ = collect_workbench_ground_truth()
 
     worker_opt = ""
     try:
@@ -161,20 +433,20 @@ def run_one_cycle(step_num: int, vault_dir: Path, run_do_fn, run_learn_fn, run_w
         worker_opt = " OR WORKER: <focused code/drafting subtask for local GPU micro-swarm>"
 
     journal_block = (
-        f"Recent completed steps (DO NOT repeat the last action):\n{recent_journal}\n\n"
+        f"Recent completed steps (check Audit verdicts; fix any REJECT before moving on, and DO NOT repeat a PASSed action):\n{recent_journal}\n\n"
         if recent_journal else ""
     )
     prompt = (
         f"You are running step {step_num} of your safe autonomous engineering loop on Linux.\n"
         f"Current active plan (self/active_plan.md):\n{plan}\n\n"
         f"{journal_block}"
-        f"Current workbench/ files: {', '.join(wb_files) or '(empty)'}\n\n"
+        f"REAL disk ground truth (verified right now):\n{ground_truth_before}\n\n"
         "Rules:\n"
         "1. Pick the FIRST unchecked `[ ]` item from the plan and execute ONE concrete, verifiable step (write full production code, write real edge-case tests, run pytest/benchmarks, or research).\n"
-        "2. In PLAN:, mark the step you are executing NOW as `[x]`. If ALL items are already `[x]`, create a fresh next-milestone 3-4 item checklist building on existing workbench/ work.\n"
-        "3. NEVER repeat the exact same action from the previous step. Always advance forward.\n"
+        "2. In PLAN:, mark the step you are executing NOW as `[x]`. Note: an independent Deterministic Gate + local Auditor will verify real files on disk and revert `[x]` to `[ ]` if a file is missing, stubbed, or tests fail. If ALL items are genuinely `[x]` on disk, create a fresh next-milestone 3-4 item checklist.\n"
+        "3. NEVER repeat the exact same PASSed action from the previous step. If the previous step was REJECTed by the Auditor, fix the exact reason stated.\n"
         "4. Work strictly inside workbench/ (never use sudo, pacman, /etc/, or modify credentials).\n"
-        "5. For DO: actions, ALWAYS write a clear natural-language engineering instruction for Goose (describing exact classes, functions, edge cases, and commands to run, e.g. 'Read LAB_MISSION.md and implement the full EpisodicConsolidator class in workbench/wren-lab/tools/episodic_consolidator.py with dedup, contradiction detection, decay, and atomic JSON I/O'). NEVER output raw shell one-liners like `python3 -c \"open(...).write(...)\"` and NEVER create placeholder stubs (`# stub`, `pass`, `assert True`).\n"
+        "5. For DO: actions, ALWAYS write a clear natural-language engineering instruction for Goose (describing exact files, classes, methods, edge cases, and pytest/git commands). NEVER start DO: with raw shell commands like `cd `, `python3 -c`, `echo `, `cat `, and NEVER create placeholder stubs (`# stub`, `pass`, `assert True`).\n"
         "Reply in this exact format:\n"
         "PLAN:\n<updated 3-5 line markdown checklist with [x] and [ ]>\n"
         f"ACTION:\n<DO: <clear natural-language engineering task for Goose> OR LEARN: <topic>{worker_opt}>\n"
@@ -182,46 +454,57 @@ def run_one_cycle(step_num: int, vault_dir: Path, run_do_fn, run_learn_fn, run_w
     reply = _call_planner_llm(prompt)
     m_plan = re.search(r"PLAN:\s*(.+?)(?:\nACTION:|\Z)", reply, re.S)
     m_act = re.search(r"ACTION:\s*(.+)", reply, re.S)
+    proposed_plan = m_plan.group(1).strip() if m_plan else prev_plan
     action = m_act.group(1).strip().splitlines()[0].strip() if m_act else ""
 
-    # Anti-repeat & anti-stub guard: nudge once if LLM repeats last action or emits a lazy shell stub.
+    # Anti-repeat & anti-stub guard: nudge once if LLM repeats last action or emits a raw shell/stub shortcut.
     if action and last_action and _norm_action(action) == _norm_action(last_action):
         nudge = (
             prompt
             + f"\nIMPORTANT: You ALREADY executed `{last_action}` in the previous step. "
-            "Mark that item `[x]` and choose a DIFFERENT, NEXT concrete step (e.g. write full implementation, write real unit tests, run benchmarks, or start the next milestone)."
+            "Choose a DIFFERENT, NEXT concrete natural-language engineering step."
         )
         reply2 = _call_planner_llm(nudge)
         if reply2:
             reply = reply2
             m_plan = re.search(r"PLAN:\s*(.+?)(?:\nACTION:|\Z)", reply, re.S)
             m_act = re.search(r"ACTION:\s*(.+)", reply, re.S)
+            proposed_plan = m_plan.group(1).strip() if m_plan else prev_plan
             action = m_act.group(1).strip().splitlines()[0].strip() if m_act else ""
     elif action and is_stub_shortcut(action):
         nudge = (
             prompt
-            + f"\nIMPORTANT: Your proposed action `{action}` is a shell one-liner or stub shortcut, which is FORBIDDEN. "
-            "Rewrite ACTION as a natural-language engineering instruction for Goose to implement real, complete, non-stub code or comprehensive pytest tests and verify them."
+            + f"\nIMPORTANT: Your proposed action `{action}` is a raw shell/stub shortcut, which is FORBIDDEN. "
+            "Rewrite ACTION as a natural-language engineering instruction for Goose (starting with a verb like 'Read ...', 'Implement ...', 'Write ...', 'Run ...') to build real, complete, non-stub code or tests and verify them."
         )
         reply2 = _call_planner_llm(nudge)
         if reply2:
             reply = reply2
             m_plan = re.search(r"PLAN:\s*(.+?)(?:\nACTION:|\Z)", reply, re.S)
             m_act = re.search(r"ACTION:\s*(.+)", reply, re.S)
+            proposed_plan = m_plan.group(1).strip() if m_plan else prev_plan
             action = m_act.group(1).strip().splitlines()[0].strip() if m_act else ""
 
-    if m_plan:
-        write_plan(m_plan.group(1).strip())
     if not action:
+        if proposed_plan:
+            write_plan(proposed_plan)
         append_journal(vault_dir, step_num, "(plan updated only)", reply)
-        return {"ok": True, "action": "plan", "summary": reply[:300]}
+        return {"ok": True, "action": "plan", "summary": reply[:300], "audit": "plan-only"}
 
     ok_safe, reason = is_safe_task(action)
     if not ok_safe:
-        append_journal(vault_dir, step_num, action, f"BLOCKED: {reason}")
-        return {"ok": False, "action": action, "summary": reason}
+        append_journal(vault_dir, step_num, action, f"BLOCKED: {reason}", audit=f"REJECT ({reason})")
+        return {"ok": False, "action": action, "summary": reason, "audit": f"REJECT ({reason})"}
+
+    # Final hard block if planner still refused to drop a stub shortcut after nudge
+    if is_stub_shortcut(action):
+        msg = f"Blocked raw shell/stub shortcut: {action}"
+        _log(f"✗ Gate REJECT: {msg}")
+        append_journal(vault_dir, step_num, action, msg, audit=f"REJECT ({msg})")
+        return {"ok": False, "action": action, "summary": msg, "audit": f"REJECT ({msg})"}
 
     up = action.upper()
+    is_do = False
     if up.startswith("LEARN:"):
         topic = action.split(":", 1)[1].strip()
         out = run_learn_fn(topic)
@@ -229,14 +512,46 @@ def run_one_cycle(step_num: int, vault_dir: Path, run_do_fn, run_learn_fn, run_w
         subtask = action.split(":", 1)[1].strip()
         out = run_worker_fn(subtask)
     elif up.startswith("DO:"):
+        is_do = True
         task = action.split(":", 1)[1].strip()
         out = run_do_fn(task)
     else:
+        is_do = True
         out = run_do_fn(action)
 
     summary = (out.get("reply") or "")[:1000]
-    append_journal(vault_dir, step_num, action, summary)
-    return {"ok": True, "action": action, "summary": summary}
+
+    # Verification: Layer 1 Deterministic Gate -> Layer 2 Independent Local Watchdog (gemma3:4b)
+    ok_det, det_msg = verify_step_deterministic(prev_plan, proposed_plan, action, summary)
+    if not ok_det:
+        audit_note = f"REJECT — {det_msg}"
+        _log(f"✗ {audit_note} (keeping plan unchecked)")
+        append_journal(vault_dir, step_num, action, summary, audit=audit_note)
+        return {"ok": False, "action": action, "summary": summary, "audit": audit_note}
+
+    _log(f"✓ {det_msg}")
+    audit_note = det_msg
+
+    if is_do:
+        gt_after, changed_after = collect_workbench_ground_truth()
+        newly = _newly_checked_items(prev_plan, proposed_plan)
+        sample_files = [
+            p for p in _extract_workbench_paths("\n".join(newly) + "\n" + action)
+            if p.is_file() and p.name not in ("LAB_MISSION.md", "forever_memory.py", "test_qt_bridge.py")
+        ] or changed_after
+        ok_wd, wd_msg = run_local_watchdog(step_num, newly, action, gt_after, summary, sample_files)
+        audit_note = f"{det_msg} | {wd_msg}"
+        if not ok_wd:
+            _log(f"✗ {wd_msg} (reverting [x] to [ ])")
+            append_journal(vault_dir, step_num, action, summary, audit=f"REJECT — {wd_msg}")
+            return {"ok": False, "action": action, "summary": summary, "audit": f"REJECT — {wd_msg}"}
+        _log(f"✓ {wd_msg}")
+
+    # Only commit the updated [x] plan once BOTH gates passed!
+    if proposed_plan:
+        write_plan(proposed_plan)
+    append_journal(vault_dir, step_num, action, summary, audit=audit_note)
+    return {"ok": True, "action": action, "summary": summary, "audit": audit_note}
 
 
 def should_continue(step_num: int, max_steps: int) -> bool:
