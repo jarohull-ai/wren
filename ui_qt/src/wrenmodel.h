@@ -307,6 +307,8 @@ private:
             {"email_read_jaro", tr("Email · Jaro inbox (read-only)")},
             {"email_read_wren", tr("Email · Wren inbox (read)")},
             {"email_send_wren", tr("Email · Wren send (SMTP · /mail send)")},
+            {"github_access", tr("GitHub CLI (/gh · read-only)")},
+            {"gdrive_access", tr("Google Drive (/drive · ~/GoogleDrive)")},
             {"memory_write", tr("Memory write")},
             {"memory_recall", tr("Memory recall")},
             {"voice", tr("Voice (TTS / STT)")},

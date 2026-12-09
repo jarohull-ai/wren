@@ -1229,8 +1229,114 @@ def _handle_screen_ask(question: str) -> dict:
     return {"ok": True, "cmd": "chat", "reply": reply, "model": "screen", "rule_only": False, "latency_ms": dt_ms}
 
 
+def _gdrive_dir() -> Path:
+    env_d = (os.environ.get("WREN_GDRIVE_DIR") or "").strip()
+    if env_d:
+        return Path(env_d).expanduser()
+    for cand in (Path.home() / "GoogleDrive", Path.home() / "Drive"):
+        if cand.exists():
+            return cand
+    return Path.home() / "GoogleDrive"
+
+
+def _handle_gh(arg: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("github_access", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "GitHub CLI is OFF — enable 'GitHub CLI (/gh · read-only)' in the Switches tab first.",
+            "model": "github",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    parts = (arg or "").strip().split(None, 1)
+    sub = parts[0].lower() if parts else "repos"
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    try:
+        if sub == "repos":
+            out = subprocess.check_output(["gh", "repo", "list", "--limit", "15"], text=True, stderr=subprocess.STDOUT, timeout=15)
+        elif sub == "issues" and rest:
+            out = subprocess.check_output(["gh", "issue", "list", "-R", rest, "--limit", "15"], text=True, stderr=subprocess.STDOUT, timeout=15)
+        elif sub == "prs" and rest:
+            out = subprocess.check_output(["gh", "pr", "list", "-R", rest, "--limit", "15"], text=True, stderr=subprocess.STDOUT, timeout=15)
+        elif sub == "search" and rest:
+            out = subprocess.check_output(["gh", "search", "repos", rest, "--limit", "10"], text=True, stderr=subprocess.STDOUT, timeout=15)
+        else:
+            out = "Usage:\n- `/gh repos`\n- `/gh issues owner/repo`\n- `/gh prs owner/repo`\n- `/gh search <query>`"
+        reply = f"**[GitHub · {sub}]**\n```\n{out.strip()[:2400]}\n```"
+    except Exception as exc:
+        reply = f"[GitHub error] {exc}"
+    return {"ok": True, "cmd": "chat", "reply": reply, "model": "github", "rule_only": True, "latency_ms": 0.0}
+
+
+def _handle_drive(arg: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("gdrive_access", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Google Drive is OFF — enable 'Google Drive (/drive · ~/GoogleDrive)' in the Switches tab first.",
+            "model": "drive",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    root = _gdrive_dir()
+    if not root.exists():
+        return {"ok": True, "cmd": "chat", "reply": f"Google Drive folder not found: `{root}` (set `WREN_GDRIVE_DIR` or mount `~/GoogleDrive`).", "model": "drive", "rule_only": True, "latency_ms": 0.0}
+    parts = (arg or "").strip().split(None, 1)
+    sub = parts[0].lower() if parts else "list"
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    try:
+        if sub in ("list", "ls"):
+            files = [p for p in root.rglob("*") if p.is_file() and not any(x.startswith(".") for x in p.relative_to(root).parts)]
+            files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            lines = [f"- `{p.relative_to(root)}`" for p in files[:25]]
+            reply = f"**[Google Drive · {root} ({len(files)} files)]**\n" + ("\n".join(lines) if lines else "(empty)")
+        elif sub == "search" and rest:
+            q = rest.lower()
+            hits = []
+            for p in root.rglob("*"):
+                if not p.is_file() or any(x.startswith(".") for x in p.relative_to(root).parts):
+                    continue
+                rel = str(p.relative_to(root))
+                if q in rel.lower():
+                    hits.append(f"- `{rel}` (filename match)")
+                elif p.suffix.lower() in (".md", ".txt", ".json", ".csv", ".py") and p.stat().st_size < 512_000:
+                    try:
+                        txt = p.read_text(encoding="utf-8", errors="ignore")
+                        if q in txt.lower():
+                            hits.append(f"- `{rel}` (content match)")
+                    except Exception:
+                        pass
+                if len(hits) >= 15:
+                    break
+            reply = f"**[Google Drive search: `{rest}`]**\n" + ("\n".join(hits) if hits else "No matches.")
+        elif sub == "read" and rest:
+            target = (root / rest).resolve()
+            if root.resolve() not in target.parents and target != root.resolve():
+                return {"ok": True, "cmd": "chat", "reply": "Invalid path outside Google Drive.", "model": "drive", "rule_only": True, "latency_ms": 0.0}
+            if not target.is_file():
+                return {"ok": True, "cmd": "chat", "reply": f"File not found: `{rest}`", "model": "drive", "rule_only": True, "latency_ms": 0.0}
+            content = target.read_text(encoding="utf-8", errors="replace")[:3000]
+            reply = f"**[Google Drive · `{rest}`]**\n\n{content}"
+        else:
+            reply = "Usage:\n- `/drive` or `/drive list`\n- `/drive search <query>`\n- `/drive read <relative/path>`"
+    except Exception as exc:
+        reply = f"[Google Drive error] {exc}"
+    return {"ok": True, "cmd": "chat", "reply": reply, "model": "drive", "rule_only": True, "latency_ms": 0.0}
+
+
 def _handle_chat(text: str) -> dict:
     stripped = (text or "").strip()
+    if stripped.lower().startswith("/gh ") or stripped.lower() == "/gh":
+        res = _handle_gh(stripped[3:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/drive ") or stripped.lower() == "/drive":
+        res = _handle_drive(stripped[6:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
     if stripped.lower().startswith("/remind ") or stripped.lower() == "/remind":
         res = _handle_remind(stripped[7:].strip())
         _append_chat_history(stripped, res.get("reply") or "")
