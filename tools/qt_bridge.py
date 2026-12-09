@@ -1297,12 +1297,12 @@ def _working_memory_context() -> str:
         from tools import autonomous_loop as auto_loop
         plan = auto_loop.read_plan()
         if plan:
-            parts.append(f"[Active Plan (self/active_plan.md):\n{plan}\n]")
+            parts.append(f"[Active Plan (self/active_plan.md):\n{plan[:750]}\n]")
     except Exception:
         pass
-    hist = _read_chat_history(limit=6)
+    hist = _read_chat_history(limit=4)
     if hist:
-        lines = [f"{m['who']}: {m['text'][:240]}" for m in hist[-6:]]
+        lines = [f"{m['who']}: {m['text'][:150]}" for m in hist[-4:]]
         parts.append("[Recent conversation turns:\n" + "\n".join(lines) + "\n]")
     if _read_switches().get("autonomous_loop", False):
         parts.append(
@@ -1710,9 +1710,45 @@ def _handle_drive(arg: str) -> dict:
     return {"ok": True, "cmd": "chat", "reply": reply, "model": "drive", "rule_only": True, "latency_ms": 0.0}
 
 
+def _is_camera_intent(text: str) -> bool:
+    """Detect direct Polish/English requests to look through the webcam."""
+    import re
+    low = (text or "").strip().lower()
+    if not low or low.startswith("/"):
+        return False
+    return bool(re.search(
+        r"\b(?:popatrz|spójrz|patrz)\s+na\s+mnie\b"
+        r"|\bco\s+trzymam\b"
+        r"|\bwidzisz\s+mnie\b"
+        r"|\bjak\s+wyglądam\b"
+        r"|\bco\s+(?:jest|widzisz)\s+(?:za\s+mną|w\s+kamerze|przez\s+kamerę)\b"
+        r"|\bzrób\s+zdjęcie\b"
+        r"|\blook\s+at\s+me\b"
+        r"|\bwhat\s+am\s+i\s+holding\b"
+        r"|\bcan\s+you\s+see\s+me\b",
+        low,
+    ))
+
+
+def _is_screen_intent(text: str) -> bool:
+    """Detect direct Polish/English requests to inspect the current screen."""
+    import re
+    low = (text or "").strip().lower()
+    if not low or low.startswith("/"):
+        return False
+    return bool(re.search(
+        r"\bco\s+(?:widać|mam|jest)\s+na\s+(?:moim\s+)?ekranie\b"
+        r"|\bsprawdź\s+(?:mój\s+)?ekran\b"
+        r"|\bwhat(?:'s|\s+is)\s+on\s+my\s+screen\b"
+        r"|\blook\s+at\s+my\s+screen\b",
+        low,
+    ))
+
+
 def _handle_chat(text: str) -> dict:
     stripped = (text or "").strip()
-    if _read_switches().get("duplex_listening", False):
+    sw_now = _read_switches()
+    if sw_now.get("duplex_listening", False):
         _stop_speaking()
     if stripped.lower().startswith("/cam ") or stripped.lower() == "/cam":
         res = _handle_camera_ask(stripped[4:].strip())
@@ -1724,6 +1760,14 @@ def _handle_chat(text: str) -> dict:
         return res
     if stripped.lower().startswith("/see ") or stripped.lower() == "/see":
         res = _handle_camera_ask(stripped[4:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if sw_now.get("camera", False) and _is_camera_intent(stripped):
+        res = _handle_camera_ask(stripped)
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if sw_now.get("screen", False) and _is_screen_intent(stripped):
+        res = _handle_screen_ask(stripped)
         _append_chat_history(stripped, res.get("reply") or "")
         return res
     if stripped.lower().startswith("/gh ") or stripped.lower() == "/gh":
@@ -1791,6 +1835,22 @@ def _handle_chat(text: str) -> dict:
             _runner.SYSTEM_PROMPT = orig_sys + "\n" + extra
         res = gui_chat.chat_turn(text)
         reply = res.get("reply") or ""
+        if "the brain could not answer that" in reply.lower():
+            # Automatic fallback to compact local Ollama when cloud hits 429 or context overflows
+            try:
+                ping = ollama.ping(timeout=2)
+                if ping.get("ok"):
+                    fb_model = _pick_vision_ollama_model()
+                    fb_sys = (
+                        "You are Wren, a warm, concise local AI companion running on Linux. "
+                        "Always reply in the exact language the user spoke (Polish if Polish, English if English)."
+                    )
+                    fb = ollama.generate(model=fb_model, user_text=stripped, system_prompt=fb_sys, timeout_s=45)
+                    if fb.get("ok") and (fb.get("text") or fb.get("reply") or "").strip():
+                        reply = (fb.get("text") or fb.get("reply") or "").strip()
+                        res = {"ok": True, "reply": reply, "model": f"{fb_model} (fallback)", "rule_only": False}
+            except Exception:
+                pass
         import re as _re
         m_plan = _re.search(r"\[\[PLAN:\s*(.+?)\]\]", reply, _re.S)
         if m_plan and _read_switches().get("working_memory", True):

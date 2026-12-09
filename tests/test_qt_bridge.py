@@ -281,3 +281,7 @@ def test_camera_switch_gate_and_duplex_cooldown(isolated_paths):
     res = qb._handle_camera_ask("Co widzisz?")
     assert res["ok"] is True and res["model"] == "camera" and "OFF" in res["reply"]
     assert qb._is_speaking() is False
+    assert qb._is_camera_intent("popatrz na mnie, co trzymam w ręku?") is True
+    assert qb._is_camera_intent("hej jak się masz?") is False
+    assert qb._is_screen_intent("co widać na moim ekranie?") is True
+    assert qb._is_screen_intent("opowiedz żart") is False
