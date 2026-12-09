@@ -118,11 +118,16 @@ def test_speak_worker_uses_direct_popen_without_shell(isolated_paths, monkeypatc
     assert calls[1][0] == "mpv"
 
 
-def test_clean_tts_text_and_fit_badge():
+def test_clean_tts_text_and_fit_badge(monkeypatch: pytest.MonkeyPatch):
     assert qb._clean_tts_text("**Hello** `world`   #1") == "Hello world 1"
+    monkeypatch.setattr(qb, "_detect_vram_gb", lambda: 0.0)
     assert qb._fit_badge(4.0, 32.0) == "PERFECT"
     assert qb._fit_badge(16.0, 32.0) == "GOOD"
     assert qb._fit_badge(28.0, 32.0) == "HEAVY"
+    monkeypatch.setattr(qb, "_detect_vram_gb", lambda: 6.0)
+    assert qb._fit_badge(4.0, 16.0) == "PERFECT"
+    assert qb._fit_badge(5.2, 16.0) == "GOOD"
+    assert qb._fit_badge(6.5, 16.0) == "HEAVY"
 
 
 def test_disk_alert_in_heartbeat(isolated_paths, monkeypatch: pytest.MonkeyPatch):

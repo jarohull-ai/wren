@@ -886,6 +886,7 @@ def _handle_goose_do(task_text: str) -> dict:
     )
     proc = subprocess.Popen(
         [goose_bin, "run", "--no-session", "--text", goose_prompt],
+        cwd=str(BASE),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -1264,10 +1265,9 @@ def _call_llm_raw(prompt: str, system_prompt: str | None = None) -> str:
         model = (route.get("model") or "").strip()
         sys_p = system_prompt or "You are Wren, a helpful local Linux AI companion. Answer concisely in the user's language. Do NOT output any [[...]] tags."
         if model.startswith("api:"):
-            res = cloud_api.chat(model, prompt, system_prompt=sys_p)
-            if res.get("ok"):
-                return (res.get("text") or res.get("reply") or "").strip()
-        res = ollama.generate(model=model or "gemma4:e4b-it-qat", user_text=prompt, system_prompt=sys_p, timeout_s=90)
+            res = cloud_api.generate(model, prompt, system_prompt=sys_p)
+            return (res.get("text") or res.get("reply") or "").strip() if res.get("ok") else ""
+        res = ollama.generate(model=model or DEFAULT_OLLAMA_MODEL, user_text=prompt, system_prompt=sys_p, timeout_s=90)
         if res.get("ok"):
             return (res.get("text") or res.get("reply") or "").strip()
     except Exception:
