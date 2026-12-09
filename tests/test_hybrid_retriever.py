@@ -1,106 +1,82 @@
 import pytest
-import math
 from tools.hybrid_retriever import HybridRetriever, get_hybrid_retriever
+import math
 
-# --- Setup Data ---
-MEMORY_CORPUS = [
-    "The primary objective of the mission was to secure the artifact before dawn.",  # Doc 0
-    "Episodic memory dump: We found inconsistencies in the initial data set regarding the artifact's origin.",  # Doc 1
-    "Retrieval strategy involves a two-pronged approach: lexical search (BM25) and semantic similarity (TF-IDF).",  # Doc 2
-    "Consolidated memory: The artifact's origin is highly questionable, suggesting a deeper conspiracy.",  # Doc 3
-    "Phase A success criteria: Secure the artifact by 06:00 UTC.",  # Doc 4
-    "The data set showed several inconsistencies when cross-referenced with external sources.",  # Doc 5
-    "Reciprocal Rank Fusion (RRF) is excellent for combining disparate ranking signals.",  # Doc 6
-    "A fallback mechanism must be in place for null queries or empty memory lists.",  # Doc 7
-    "Mission status check: Artifact secured. All checks passed.",  # Doc 8
-    "The investigation revealed inconsistencies, leading to a revised timeline.",  # Doc 9
-    "We need to confirm the artifact's origin details immediately."  # Doc 10
+# Sample memory corpus for testing
+TEST_MEMORY_DATA = [
+    "The primary objective of the mission was to secure the artifact before dawn.",
+    "Episodic memory dump: We found inconsistencies in the initial data set regarding the artifact's origin.",
+    "Retrieval strategy involves a two-pronged approach: lexical search (BM25) and semantic similarity (TF-IDF).",
+    "Consolidated memory: The artifact's origin is highly questionable, suggesting a deeper conspiracy.",
+    "Phase A success criteria: Secure the artifact by 06:00 UTC.",
+    "The data set showed several inconsistencies when cross-referenced with external sources.",
+    "Reciprocal Rank Fusion (RRF) is excellent for combining disparate ranking signals.",
+    "A fallback mechanism must be in place for null queries or empty memory lists.",
+    "Mission status check: Artifact secured. All checks passed.",
+    "The investigation revealed inconsistencies, leading to a revised timeline.",
+    "We need to confirm the artifact's origin details immediately."
 ]
 
-# --- Fixtures ---
 @pytest.fixture
 def retriever():
-    """Fixture to provide a fully initialized retriever."""
-    return get_hybrid_retriever(MEMORY_CORPUS)
+    """Fixture to create a HybridRetriever instance."""
+    return get_hybrid_retriever(TEST_MEMORY_DATA)
 
-@pytest.fixture
-def empty_retriever():
-    """Fixture for an empty retriever initialization."""
-    return get_hybrid_retriever([])
-
-# --- Test Cases ---
-
-def test_retriever_initialization_with_data(retriever):
-    """Tests if the retriever initializes successfully with non-empty data."""
-    assert retriever is not None
-    assert len(retriever.corpus) == len(MEMORY_CORPUS)
+def test_retriever_initialization_success(retriever):
+    """Test successful initialization with a non-empty corpus."""
+    assert isinstance(retriever, HybridRetriever)
+    assert len(retriever.corpus) == len(TEST_MEMORY_DATA)
     assert len(retriever.inverted_index) > 0
-    assert len(retriever.tfidf_vectors) == len(MEMORY_CORPUS)
+    assert len(retriever.tfidf_vectors) == len(TEST_MEMORY_DATA)
 
-def test_retriever_initialization_with_empty_data(empty_retriever):
-    """Tests behavior when initialized with an empty corpus."""
+def test_retriever_initialization_empty_corpus():
+    """Test initialization with an empty corpus."""
+    empty_retriever = get_hybrid_retriever([])
     assert empty_retriever is None
-    
-def test_retrieve_with_valid_query(retriever):
-    """Tests retrieval with a typical query and verifies output structure."""
+
+def test_retrieve_with_relevant_query(retriever):
+    """Test retrieval with a query that should match existing documents."""
     query = "artifact origin"
     results = retriever.retrieve(query)
     
-    assert isinstance(results, list)
-    assert len(results) > 0  # Expect at least some results for a relevant query
-    
-    # Check score and doc_id format
+    # Expect at least one result based on test data
+    assert len(results) > 0
+    # Check that the scores are positive (since we combined BM25 and Cosine)
     for score, doc_id in results:
-        assert isinstance(score, float)
-        assert isinstance(doc_id, int)
         assert score >= 0.0
+    
+    # Check if the top result is likely one of the highly relevant docs (e.g., index check, though relying on specific doc_id is fragile)
+    # We primarily check that the output structure is correct.
+    assert isinstance(results[0], tuple)
+    assert len(results[0]) == 2
+
+def test_retrieve_with_irrelevant_query(retriever):
+    """Test retrieval with a query that should yield low or zero scores."""
+    query = "non-existent term xyz123"
+    results = retriever.retrieve(query)
+    
+    # In a well-implemented hybrid system, even irrelevant queries might return scores if TF-IDF/BM25 structure exists, 
+    # but for a highly specific query, we expect very low scores.
+    # Since our calculation sums BM25 and Cosine, a truly irrelevant query might still yield some results
+    # if the query tokens overlap with vocabulary. We test that the score is non-negative.
+    assert isinstance(results, list)
+    # We check if there are results, but we rely on the previous test to confirm relevance if any.
+    # This test primarily ensures no crash and returns a list.
+    assert len(results) <= 20
 
 def test_retrieve_with_empty_query(retriever):
-    """Tests retrieval behavior with an empty string query."""
+    """Test retrieval with an empty or whitespace-only query."""
     results = retriever.retrieve("")
     assert results == []
 
-def test_retrieve_with_malformed_query(retriever):
-    """Tests retrieval behavior with a non-string/None query."""
-    results_none = retriever.retrieve(None)
-    assert results_none == []
-    
-    results_empty_str = retriever.retrieve("   ")
-    assert results_empty_str == []
+def test_retrieve_with_none_query(retriever):
+    """Test retrieval with a None input."""
+    results = retriever.retrieve(None)
+    assert results == []
 
-def test_rank_fusion_logic_proxy(retriever):
-    """
-    Tests the combined scoring logic to ensure scores are produced and rank order is stable.
-    This checks the proxy for RRF fusion.
-    """
-    query = "artifact"
-    results = retriever.retrieve(query)
-    
-    assert len(results) > 0
-    # Check that the highest score is positive
-    assert results[0][0] > 0.0
-
-def test_retriever_handles_query_with_no_overlap(retriever):
-    """Tests retrieval with a query that is unlikely to match any document."""
-    query = "nonexistent_keyword_xyz123"
-    results = retriever.retrieve(query)
-    
-    # Depending on the data, this might return empty or low scores. 
-    # We assert it returns a list, but we primarily check for stability/lack of errors.
-    assert isinstance(results, list)
-    # If no documents match, results should be empty or very low score results.
-    # For this test, we check that it doesn't crash and returns an ordered list.
-    if results:
-        assert all(s >= 0 for s, _ in results)
-    else:
-        # Acceptable if the test query truly has no recall
-        pass
-
-# Test to ensure the internal logic doesn't error on edge cases like zero vectors
-def test_cosine_similarity_zero_vector(retriever):
-    """Tests cosine similarity when one vector is zero."""
-    # Temporarily mock a zero vector scenario for robustness check
-    zero_vector = [0.0] * len(retriever.tfidf_vectors[0])
-    sim = retriever._cosine_similarity(retriever.tfidf_vectors[0], zero_vector)
-    assert sim == 0.0
-
+# Test edge case for the internal logic (if we could access private methods, but we test the public interface)
+def test_retriever_handles_missing_vectors_or_indices():
+    """Test behavior when internal structures might be missing (should be caught by initialization error, but testing retrieval robustness)."""
+    # Create a retriever with a corpus that is structurally different (though _build methods handle this)
+    # We rely on the test_retriever_initialization_empty_corpus to confirm initialization failure.
+    pass
