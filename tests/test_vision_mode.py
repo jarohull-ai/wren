@@ -84,13 +84,17 @@ def test_mode_defaults_to_pictures():
 
 
 def test_no_new_switch():
-    # A mode is a stored string, not a switch — the counts
-    # move 61 -> 62 / 62 -> 63 / 58 stays 58 (see the trace
-    # tests), and the stale 59 in test_no_new_switch stays
-    # failed as an accepted known failure.
-    assert len(switches_info.SWITCHES) == 58
-    assert len(switches_info._DEFAULTS) == 63
-    assert len(mainmod._DEFAULT_SWITCHES) == 62
+    # A mode is a stored string, not a switch. Adding the
+    # save_pictures switch (V40.10) moved the counts to
+    # SWITCHES 59 / _DEFAULTS 64 / main _DEFAULT_SWITCHES 63.
+    # V40.10 adds three switches (initiative, reach_out,
+    # money_actions) and one mode (stream_replies, a stored
+    # string like vision_mode — no Switches-tab entry): the
+    # counts move to SWITCHES 62 / _DEFAULTS 68 / main
+    # _DEFAULT_SWITCHES 67.
+    assert len(switches_info.SWITCHES) == 62
+    assert len(switches_info._DEFAULTS) == 68
+    assert len(mainmod._DEFAULT_SWITCHES) == 67
 
 
 def test_flip_to_realtime_bundles_what_it_needs(tmp_path):

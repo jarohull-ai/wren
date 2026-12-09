@@ -45,6 +45,31 @@ _DEFAULTS = {
     # separate. Default OFF. The Master switch still stops the whole mode;
     # voice_session still gates listening overall.
     "watch_and_listen": False,
+    # --- save pictures Wren wants to remember (V40.10, Bunny
+    # Dec 7 ~22:37 CST): Wren can save a picture of the screen
+    # or the camera when it (or the owner) decides it is worth
+    # remembering, with a label saying why. Deliberate saves
+    # only — never continuous recording. Default OFF.
+    "save_pictures": False,
+    # --- stream replies (V40.10): how replies come out —
+    # "auto" (default: the door decides — live + short streams,
+    # deep/complex thinks fully first), "on" (always stream),
+    # "off" (never stream). A stored string, not a checkbox
+    # switch: the segmented Stream replies row on the Switches
+    # tab is its only writer.
+    "stream_replies": "auto",
+    # --- initiative (V40.10): Wren acts on its own ideas.
+    # Default OFF.
+    "initiative": False,
+    # --- reach out (V40.10): Wren contacts people on its own
+    # initiative. Default OFF.
+    "reach_out": False,
+    # --- money actions (V40.10, real-companion rule, Bunny
+    # Dec 7 ~23:22 CST): Wren can control money and financial
+    # stuff, buy/post/send/login/delete — ONLY when Bunny asks.
+    # Default OFF. The switch is the gate; Bunny's asking is
+    # the authorization. Initiative never moves money on its own.
+    "money_actions": False,
     # --- tracker + backups (V6): local-only, on by default ---
     "reminders": True, "auto_backup": True,
     # --- project-note extraction (V12, parity G1): the second
@@ -344,6 +369,18 @@ SWITCHES = (
     {"key": "camera",
      "label": "Camera",
      "explanation": "Lets Wren use the camera at all. Off means no camera capture of any kind. When no camera is found Wren says so plainly and look-and-talk stays off."},
+    {"key": "save_pictures",
+     "label": "Save pictures Wren wants to remember",
+     "explanation": "Lets Wren save a picture of the screen or the camera when it — or you — decides it is worth remembering, with a label saying why it took it and what info it wanted. Deliberate saves only, one picture at a time — never continuous recording, and watching the screen still never stores raw screenshots. You can see the pictures it saved, ask it to keep one, or delete one. When it runs out of room it deletes the least important one first and tells you. Off means no picture is ever saved."},
+    {"key": "initiative",
+     "label": "Initiative (act on its own ideas)",
+     "explanation": "Lets Wren act on its own ideas, not only when you ask — starting something it thinks of, then telling you plainly what it did. Unsafe ideas go to the review list instead of running, and anything it does on its own is written in its action record. Money is never moved on its own — that only ever happens when you ask. You can always brush an idea off, and a brushed-off idea never comes back. Off means Wren only ever acts when you ask. The Master switch still stops it."},
+    {"key": "reach_out",
+     "label": "Reach out (contact people on its own)",
+     "explanation": "Lets Wren contact people on its own initiative — sending a message to someone you have named and trust, when it has something real to tell them. It never guesses a person, never contacts a stranger, and every message it sends is written down and announced to you plainly. If it decides not to reach out, it remembers why. Off means Wren never sends a message unless you tell it to. The Master switch still stops it."},
+    {"key": "money_actions",
+     "label": "Money actions (when you ask)",
+     "explanation": "Lets Wren control money and financial stuff when you ask — paying, buying, moving money, or anything financial. It only ever does this when you ask it to, never on its own. Before it acts it checks the amount, the destination, and the account, and it tells you plainly what it did. If it is not sure about an amount it asks you instead of guessing. Off means no money is ever touched. The Master switch still stops it."},
     {"key": "look_and_talk",
      "label": "Look-and-talk (random camera looks)",
      "explanation": "Wren looks around on its own every 3-15 minutes and says something when there is something worth saying. Per-session consent, never while you type or speak, 'Looking now' shown while it looks, The Master switch still stops it. A look feeds the senses stream — the thinker decides when it is spoken. The same view is not repeated because its content matches what was already said, never because a day has not passed."},
@@ -729,6 +766,34 @@ def set_vision_mode(mode, switches_path=None):
         print(reason)
         return False, reason
     return True, message
+
+
+def set_stream_replies(mode, switches_path=None):
+    """Store the stream-replies mode ("auto" / "on" / "off").
+    The mode is a stored string, not a switch — the segmented
+    Stream replies row in the Switches tab is its only writer.
+    Unknown values fall back to "auto". "auto" (default) means
+    the door decides each turn: live + short streams, deep or
+    complex thinks fully first. "on" always streams, "off"
+    never streams. Returns (ok, message); message is "" unless
+    the save failed."""
+    mode = mode if mode in ("auto", "on", "off") else "auto"
+    path = Path(switches_path) if switches_path else SWITCHES_FILE
+    try:
+        current = json.loads(path.read_text(encoding="utf-8")) \
+            if path.exists() else {}
+    except (OSError, ValueError):
+        current = {}
+    if not isinstance(current, dict):
+        current = {}
+    if current.get("stream_replies", "auto") == mode:
+        return True, ""
+    current["stream_replies"] = mode
+    ok, reason = _write_switches(path, current)
+    if not ok:
+        print(reason)
+        return False, reason
+    return True, ""
 
 
 def set_switch(key, value, switches_path=None, bundle=True):

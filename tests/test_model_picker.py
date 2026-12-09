@@ -686,10 +686,12 @@ class BrowseAndStartupTest(unittest.TestCase):
         self.assertIn("still picked", notes)
 
 
-# --- Models tab performance note (V40.9) -------------------------
+# --- Models tab performance note (V40.10) -----------------------
 # Bunny's order: the Models tab says plainly, at the top where
-# someone picking a brain will see it, that real-time needs a
-# powerful machine. Same words as the GitHub README.
+# someone picking a brain will see it, that Wren is designed to
+# run in real time on a very powerful PC — basically instant on
+# a super fast system, still works but takes time on a
+# lower-spec PC. Same words as the GitHub README.
 
 def test_models_tab_carries_the_performance_note():
     """The Models tab shows the performance note — the exact
@@ -701,15 +703,19 @@ def test_models_tab_carries_the_performance_note():
 
     note = WrenGui.MODELS_PERFORMANCE_NOTE
     assert note == (
-        "Wren is designed for real-time conversation on a powerful "
-        "machine — a strong CPU, plenty of RAM, and ideally a good "
-        "graphics card. On a more modest PC it still works, but it "
-        "will not keep up in real time: replies take longer, and "
-        "that is most noticeable with vision turned on, since "
-        "watching the screen or camera adds a lot of work. If Wren "
-        "feels slow, try a smaller model, or switch vision to "
+        "Wren is designed to run in real time on a very powerful "
+        "PC — a strong CPU, plenty of RAM, and ideally a good "
+        "graphics card — so it can watch the screen, think about "
+        "what it sees, listen to you, and respond, all at the "
+        "same time. On a super fast system that is basically "
+        "instant. On a lower-spec PC it still works, it just "
+        "takes time: replies come slower, and that is most "
+        "noticeable with vision turned on, since watching the "
+        "screen or camera adds a lot of work. If Wren feels "
+        "slow, try a smaller model, or switch vision to "
         "picture-at-a-time instead of real-time.")
-    assert "real-time conversation on a powerful machine" in note
+    assert "run in real time on a very powerful PC" in note
+    assert "basically instant" in note
     assert "picture-at-a-time" in note
     build_src = inspect.getsource(WrenGui._build_models)
     assert "MODELS_PERFORMANCE_NOTE" in build_src

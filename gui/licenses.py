@@ -26,7 +26,7 @@ WREN_COPYRIGHT = "Copyright (c) 2026 Bunny Xii"
 # Fallback when main.py cannot be imported (a headless test
 # building the tab without the CLI): the tab still shows the
 # real version. Production reads main.VERSION.
-DEFAULT_VERSION = "Wren V40.9"
+DEFAULT_VERSION = "Wren V40.10"
 
 # Bunny's order (V40.9): right under the version at the very
 # top of the Licenses tab, the tab says what Wren is — a free

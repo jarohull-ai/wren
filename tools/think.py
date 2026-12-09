@@ -394,20 +394,25 @@ def _memory_relevant(row, context):
 
 def pick(curiosities=None, memory_rows=None, now=None,
          followups=None, interests=None, research_fn=None,
-         letters_waiting=None, spoken_texts=None, context=None):
+         letters_waiting=None, spoken_texts=None, context=None,
+         forgot_to_tell=None, calendar=None):
     """Pick one genuine thought to speak, or None.
 
     Sources, in order (§12.4): a curiosity — chained ones
     first, from the last answer — then a research result,
-    then a follow-up ("how did that go?" — a real open loop
-    whose time has come, or one Wren judges is worth asking
-    about now; follow-ups about one of the people who matter
-    most come first — see _dearest_first), then a live memory
-    row worth re-surfacing, then a letter waiting. (Notebook
-    wonders are checked first by the tick itself, before pick
-    is called.) Follow-ups, memories, and letters are
-    low-score candidates: they only speak when nothing higher
-    is waiting — never a push.
+    then a forgot-to-tell (V40.10, Gate 2 — something Wren
+    meant to tell the owner but has not yet), then a
+    follow-up ("how did that go?" — a real open loop whose
+    time has come, or one Wren judges is worth asking about
+    now; follow-ups about one of the people who matter most
+    come first — see _dearest_first), then a calendar
+    candidate (V40.10, Gate 4 — a plain next event, a
+    thought, not an alarm), then a live memory row worth
+    re-surfacing, then a letter waiting. (Notebook wonders
+    are checked first by the tick itself, before pick is
+    called.) Follow-ups, calendar candidates, memories, and
+    letters are low-score candidates: they only speak when
+    nothing higher is waiting — never a push.
     A thought already spoken (over 70% content overlap with
     something spoken before) is skipped, never repeated.
     Nothing is invented: no candidates, no thought.
@@ -477,6 +482,30 @@ def pick(curiosities=None, memory_rows=None, now=None,
                     return {"text": text, "topic": topic,
                             "is_question": False,
                             "source": "research_loop"}
+        # Forgot-to-tell (V40.10, Gate 2 — speak up): things
+        # Wren meant to tell the owner but has not yet — a
+        # message for the owner it never passed on, or a
+        # message it decided not to deliver. Above follow-ups,
+        # below urgent health (health runs before the picker
+        # in the tick, so it always wins). One per release,
+        # oldest first: the candidates arrive oldest first and
+        # the repeat guard skips one already spoken. The facts
+        # are for the brain, never words to read out — the
+        # brain phrases the honest admission in its own words.
+        for cand in (forgot_to_tell or []):
+            if not isinstance(cand, dict):
+                continue
+            text = (cand.get("text") or "").strip()
+            topic = (cand.get("topic") or text).strip()
+            if not text or _is_repeat(text, spoken_texts):
+                continue
+            return {"text": text, "topic": topic,
+                    "is_question": False,
+                    "source": "forgot_to_tell",
+                    "needs_brain": True,
+                    "facts": list(cand.get("facts") or [text]),
+                    "entry_id": cand.get("entry_id"),
+                    "trace": cand.get("kind") or ""}
         for fu in _dearest_first(followups):
             if not isinstance(fu, dict):
                 continue
@@ -490,6 +519,24 @@ def pick(curiosities=None, memory_rows=None, now=None,
                     "is_question": True, "source": "follow_up",
                     "interest_id": fu.get("id"),
                     "trace": fu.get("source", "")}
+        # Calendar (V40.10, Gate 4): a plain next event is a
+        # thought, not an alarm — low-score, like a follow-up.
+        # A conflict never reaches the picker; it is a finding
+        # for the health watch instead. The facts are for the
+        # brain, never words to read out — the brain phrases
+        # the mention in its own words.
+        for cand in (calendar or []):
+            if not isinstance(cand, dict):
+                continue
+            text = (cand.get("text") or "").strip()
+            topic = (cand.get("topic") or text).strip()
+            if not text or _is_repeat(text, spoken_texts):
+                continue
+            return {"text": text, "topic": topic,
+                    "is_question": False,
+                    "source": "calendar",
+                    "needs_brain": True,
+                    "facts": [text]}
         for row in memory_rows or []:
             if not isinstance(row, dict):
                 continue
@@ -563,6 +610,10 @@ class Thinker:
         # each stayed silent — session-only, never persisted.
         # The caller reads them to say why nothing was said.
         self.silent_sights = []
+        # Last Wren-initiated picture save (V40.10) — the
+        # auto-save throttle (at most one per 30 min). Persisted
+        # with the rest of the state.
+        self.last_auto_save_at = state.get("last_auto_save_at") or 0
 
     def to_state(self):
         return {"next_at": self.next_at,
@@ -572,7 +623,8 @@ class Thinker:
                 "last_spoken_texts": list(self.last_spoken_texts),
                 "last_unprompted_at": self.last_unprompted_at,
                 "last_scored_event_at": self.last_scored_event_at,
-                "last_stream_at": self.last_stream_at}
+                "last_stream_at": self.last_stream_at,
+                "last_auto_save_at": self.last_auto_save_at}
 
     def _observation_thought(self, observations, switches=None,
                              busy=False, now=None, snoozed=False):
@@ -612,6 +664,26 @@ class Thinker:
                 text = (obs.get("text") or "").strip()
                 topic = (obs.get("topic") or " ".join(
                     text.lower().split()[:4])).strip()
+                # Wren-initiated save (V40.10): a sight worth the
+                # brain's attention may also be worth remembering
+                # as a picture. Throttled (at most one auto-save
+                # per 30 min) and guarded — it never changes the
+                # thought below, and a failed save never breaks it.
+                try:
+                    from tools import saved_pictures as _savedmod
+                    _now = now if now is not None else time.time()
+                    if (_now - float(self.last_auto_save_at or 0)
+                            >= _savedmod.AUTO_SAVE_MIN_GAP_SECONDS):
+                        _kind = (obs.get("kind") or "screen").strip().lower()
+                        if _kind not in ("screen", "camera"):
+                            _kind = "screen"
+                        _ok, _msg, _entry = _savedmod.remember_sight(
+                            text, _kind, switches=switches or {},
+                            at=_now)
+                        if _ok:
+                            self.last_auto_save_at = _now
+                except Exception:
+                    pass
                 # The sight description is CONTEXT for the
                 # brain, never words to read out: the brain
                 # phrases anything said about it, in its own
@@ -762,7 +834,9 @@ class Thinker:
              watched=None, stream_lines=None, proactive=None,
              notebook_path=None, research_fn=None,
              letters_waiting=None, proactive_path=None,
-             health_fn=None, self_review_fn=None):
+             health_fn=None, self_review_fn=None,
+             forgot_to_tell=None, calendar=None,
+             hold_picker=False):
         """One tick: returns a thought dict when one is due and
         allowed, else None. Always re-arms for the next tick, so
         a quiet tick costs nothing and the loop never stalls.
@@ -771,11 +845,11 @@ class Thinker:
         narration filter; then the senses stream through the
         three-way decide; then the health watch (only when
         something is actually wrong); then the picker (chained
-        curiosity, research, follow-up, memory, letter). One
-        thought at most per tick. A thought that is a notebook
-        wonder carries its "wonder_id" — the caller marks it
-        spoken when the thought is parked, so it is not raised
-        again. ``proactive`` is the shared proactive state dict
+        curiosity, research, forgot-to-tell, follow-up, memory,
+        letter). One thought at most per tick. A thought that
+        is a notebook wonder carries its "wonder_id" — the
+        caller marks it spoken when the thought is parked, so
+        it is not raised again. ``proactive`` is the shared proactive state dict
         (talk_more / quiet_until / response-window moments);
         when None it is read from the state file. ``health_fn``
         is the health watch: it returns findings (one line +
@@ -930,19 +1004,30 @@ class Thinker:
                     self._record_spoken(thought, now)
                     return thought
         # (4) The picker: chained curiosity, research,
-        # follow-up, memory, letter. The memory branch only
-        # surfaces a row relevant to the current context (or
-        # an open question) — see _memory_relevant.
-        thought = pick(curiosities=curiosities,
-                       memory_rows=memory_rows,
-                       spoken_texts=self.last_spoken_texts, now=now,
-                       followups=followups, interests=interests,
-                       research_fn=research_fn,
-                       letters_waiting=letters_waiting,
-                       context={"thread": thread or "",
-                                "topics": _topics_of(
-                                    curiosities, interests,
-                                    followups)})
+        # forgot-to-tell, follow-up, calendar, memory, letter.
+        # The memory branch only surfaces a row relevant to
+        # the current context (or an open question) — see
+        # _memory_relevant. The availability hold (V40.10,
+        # Gate 4): while an event is on, non-urgent unprompted
+        # speech holds — the picker is skipped, so a queued
+        # thought waits until the event ends and is brought up
+        # then. Health, wonders, live observations, and the
+        # senses stream are NOT held — only the picker.
+        if hold_picker:
+            thought = None
+        else:
+            thought = pick(curiosities=curiosities,
+                           memory_rows=memory_rows,
+                           spoken_texts=self.last_spoken_texts, now=now,
+                           followups=followups, interests=interests,
+                           research_fn=research_fn,
+                           letters_waiting=letters_waiting,
+                           forgot_to_tell=forgot_to_tell,
+                           calendar=calendar,
+                           context={"thread": thread or "",
+                                    "topics": _topics_of(
+                                        curiosities, interests,
+                                        followups)})
         if thought is None:
             # (5) Self-review (V28, item 9): a quiet tick is real
             # downtime — the review takes the next small bounded

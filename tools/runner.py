@@ -130,6 +130,7 @@ import base64
 import hashlib
 import json
 import os
+import queue
 import re
 import socket
 import struct
@@ -452,6 +453,34 @@ def build_continuation_prompt(original_user_text, partial_text,
     request = request[-CONTINUATION_REQUEST_CHARS:]
     tail = (partial_text or "")[-tail_chars:]
     return build_prompt(SYSTEM_PROMPT, request) + tail
+
+
+def _compress_for_continuation(user_text, context, output_reserve):
+    """Fold the oldest turns of a prompt into a summary so a
+    continuation prompt that would not fit can be built (V40.10
+    compress-instead-of-drop). The continuation prompt carries
+    only the request plus the tail of the partial answer — the
+    memories stay out by design — so the room is freed from the
+    request block's own oldest lines (tools/context_compress.py
+    compress_prompt_context): the newest lines, the actual
+    current ask, stay exact and are never folded. Returns the
+    compressed user_text, or None when nothing can be folded to
+    free room — the caller then stops the loop honestly instead
+    of sending a prompt that would be refused. Never raises."""
+    try:
+        from tools import context_compress as _cc
+        # The smallest continuation prompt the loop accepts:
+        # the system wrapper, the request, and the shortest
+        # tail (150 chars). What is left after those is all the
+        # request block may use.
+        max_request_chars = ((context - output_reserve) * 4
+                             - prompt_overhead_chars() - 150)
+        if max_request_chars <= 0:
+            return None
+        return _cc.compress_prompt_context(user_text,
+                                           max_request_chars)
+    except Exception:
+        return None
 
 
 def _continuation_prompt(user_text, partial_text, context,
@@ -873,16 +902,31 @@ def _ram_note():
 # each one must be. Verified against Hugging Face 2026-11-16
 # (HEAD Content-Length on the resolve URL; the 1B was already
 # verified 2026-11-03 at 807,697,440 bytes, and the 3B/8B sizes
-# match the dev tree's copies). A file that is smaller is a
-# download that stopped part-way — the prime suspect when the
-# server exits at startup, and on slow internet the most likely
+# match the dev tree's copies) and 2026-12-08 (the 4B starter
+# and the R1-7B-Uncensored i1: HEAD Content-Length matches the
+# SHA-256 pins exactly). A file that is smaller is a download
+# that stopped part-way — the prime suspect when the server
+# exits at startup, and on slow internet the most likely
 # failure of all. The download link is the same file on Hugging
 # Face, so the fix message can point straight at it.
+# The 1B/3B rows stay for VERIFICATION of installs people
+# already have — check_model_file still verifies them — but
+# they are no longer recommended: the 4B starter is the
+# smallest brain Wren recommends (V40.10), and the "try a
+# smaller brain" offers point at it, never at the 1B/3B.
 KNOWN_MODEL_BYTES = {
     "Dolphin3.0-Llama3.2-1B-Q4_K_M.gguf": 807697440,
     "Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf": 2019382400,
     "Dolphin3.0-Llama3.1-8B-Q4_K_M.gguf": 4920749472,
+    "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf": 2707514688,
+    "DeepSeek-R1-Distill-Qwen-7B-Uncensored.i1-Q4_K_M.gguf": 4681088032,
 }
+# The smallest brain Wren recommends (V40.10): the 4B starter.
+# The "try a smaller brain" offers point here. The 1B/3B are
+# smaller on disk but no longer recommended — they run too
+# poorly to be worth suggesting.
+SMALLEST_RECOMMENDED_BRAIN = \
+    "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf"
 KNOWN_MODEL_URLS = {
     "Dolphin3.0-Llama3.2-1B-Q4_K_M.gguf":
         "https://huggingface.co/bartowski/Dolphin3.0-Llama3.2-1B-GGUF/"
@@ -893,6 +937,14 @@ KNOWN_MODEL_URLS = {
     "Dolphin3.0-Llama3.1-8B-Q4_K_M.gguf":
         "https://huggingface.co/bartowski/Dolphin3.0-Llama3.1-8B-GGUF/"
         "resolve/main/Dolphin3.0-Llama3.1-8B-Q4_K_M.gguf",
+    "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf":
+        "https://huggingface.co/mradermacher/Huihui-Qwen3.5-4B-"
+        "abliterated-GGUF/resolve/main/Huihui-Qwen3.5-4B-abliterated."
+        "Q4_K_M.gguf",
+    "DeepSeek-R1-Distill-Qwen-7B-Uncensored.i1-Q4_K_M.gguf":
+        "https://huggingface.co/mradermacher/DeepSeek-R1-Distill-"
+        "Qwen-7B-Uncensored-i1-GGUF/resolve/main/DeepSeek-R1-Distill-"
+        "Qwen-7B-Uncensored.i1-Q4_K_M.gguf",
     "Qwen2.5-Coder-7B-Instruct-abliterated-Q4_K_M.gguf":
         "https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-"
         "abliterated-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-"
@@ -1069,19 +1121,23 @@ def _gb_str(n):
 
 def _smaller_brain_offer(model_path):
     """What to try when the brain genuinely did not fit in
-    memory: the smallest known brain by name and size, with
-    its download link — or, when the failing brain already
-    IS the smallest, the plain fact that there is nothing
-    smaller to try. Never raises."""
+    memory: the smallest RECOMMENDED brain by name and size,
+    with its download link — or, when the failing brain already
+    IS the smallest recommended one, the plain fact that there
+    is nothing smaller to try. The 1B/3B are smaller on disk
+    but no longer recommended (V40.10), so they are never
+    offered. Never raises."""
     try:
-        smallest = min(KNOWN_MODEL_BYTES, key=KNOWN_MODEL_BYTES.get)
+        smallest = SMALLEST_RECOMMENDED_BRAIN
         smallest_gb = _gb_str(KNOWN_MODEL_BYTES[smallest])
         name = Path(model_path).name if model_path else ""
         if name == smallest:
-            return ("This is already the smallest brain — there is "
-                    "nothing smaller to try. Close other programs "
-                    "to free memory, or add memory to this PC.")
+            return ("This is already the smallest brain Wren "
+                    "recommends — there is nothing smaller to "
+                    "try. Close other programs to free memory, "
+                    "or add memory to this PC.")
         plain = {"1B": "Dolphin 1B", "3B": "Dolphin 3B",
+                 "4B": "Qwen 4B abliterated (the starter)",
                  "8B": "Dolphin 8B"}
         label = next((v for k, v in plain.items() if k in smallest),
                      smallest)
@@ -2551,14 +2607,15 @@ def ram_fit_warning(model_path, context):
         if need <= free * 1024 ** 3:
             return None
         try:
-            smallest = min(KNOWN_MODEL_BYTES,
-                           key=KNOWN_MODEL_BYTES.get)
+            smallest = SMALLEST_RECOMMENDED_BRAIN
             name = Path(model_path).name
             if name == smallest:
-                offer = ("This is already the smallest brain — "
-                         "there is nothing smaller to try.")
+                offer = ("This is already the smallest brain Wren "
+                         "recommends — there is nothing smaller "
+                         "to try.")
             else:
                 plain = {"1B": "Dolphin 1B", "3B": "Dolphin 3B",
+                         "4B": "Qwen 4B abliterated (the starter)",
                          "8B": "Dolphin 8B"}
                 label = next((v for k, v in plain.items()
                               if k in smallest), smallest)
@@ -3400,6 +3457,485 @@ def _post_completion(port, prompt, output_reserve, temperature,
             "prompt_estimate_tokens": max(1, len(prompt) // 4)}
 
 
+def _post_completion_stream(port, prompt, output_reserve, temperature,
+                            on_delta, timeout_s=None, grammar=None):
+    """POST one /completion request with stream:true and call
+    on_delta(content) for each text delta as it arrives.
+    Returns the same ok shape as _post_completion, with "text"
+    the full RAW streamed text (the caller filters it — think
+    tags, sentence splitting — before anyone hears it).
+    Raises on HTTP or transport failure, and GenerationStopped
+    when the owner stopped the run (the partial text is kept
+    by the caller, which already holds the deltas). timeout_s
+    is accepted for compatibility and ignored: NO-TIMEOUT RULE
+    — the read waits as long as the brain needs. The SSE read
+    runs in a daemon thread that puts lines on a queue; the
+    main thread polls the queue and the stop event, the same
+    shape as _read_with_stop — a blocked readline must never
+    wedge the turn past an owner stop. The server's SSE lines
+    are `data: {"content": "<delta>", "stop": false, ...}` and
+    a final line with `"stop": true` carrying stop_type and
+    timings; a bare `data: [DONE]` and a plain end of stream
+    are also accepted as the end, with the stop signal then
+    falling back to predicted_n like _post_completion. A
+    failing on_delta never kills the generation — the delta
+    is dropped, and the caller still holds the rest."""
+    if _STOP_EVENT.is_set():
+        raise GenerationStopped("Generation stopped by the owner.")
+    payload_dict = {
+        "prompt": prompt,
+        "n_predict": output_reserve,
+        "temperature": temperature,
+        "stop": ["<|im_end|>", "<|im_start|>"],
+        "stream": True,
+    }
+    if grammar is not None:
+        payload_dict["grammar"] = grammar
+    payload = json.dumps(payload_dict).encode()
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/completion", data=payload,
+        headers={"Content-Type": "application/json"})
+    started = time.time()
+    resp = urllib.request.urlopen(req, timeout=timeout_s)
+    line_q = queue.Queue()
+
+    def _read_lines():
+        try:
+            while True:
+                line = resp.readline()
+                if not line:
+                    break
+                line_q.put(line)
+        except Exception as exc:
+            line_q.put(("__error__", exc))
+        finally:
+            line_q.put(("__eof__", None))
+
+    reader = threading.Thread(target=_read_lines, daemon=True)
+    reader.start()
+    raw_text = ""
+    stop_type = None
+    truncated = False
+    pred_n = None
+    last_data = {}
+    try:
+        while True:
+            if _STOP_EVENT.is_set():
+                raise GenerationStopped(
+                    "Generation stopped by the owner.")
+            try:
+                item = line_q.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            if isinstance(item, tuple):
+                kind, val = item
+                if kind == "__eof__":
+                    break
+                raise val
+            line = item.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            data_text = line[5:].strip()
+            if data_text == "[DONE]":
+                break
+            try:
+                data = json.loads(data_text)
+            except Exception:
+                continue
+            if not isinstance(data, dict):
+                continue
+            last_data = data
+            delta = data.get("content") or ""
+            if delta:
+                raw_text += delta
+                try:
+                    on_delta(delta)
+                except Exception:
+                    pass
+            if data.get("stop"):
+                # Final SSE line: carries the stop signal and
+                # timings, the same fields _post_completion
+                # reads from the finished reply.
+                stop_type = data.get("stop_type")
+                if not stop_type:
+                    if data.get("stopped_limit"):
+                        stop_type = "limit"
+                    elif data.get("stopped_eos"):
+                        stop_type = "eos"
+                    elif data.get("stopped_word"):
+                        stop_type = "word"
+                truncated = bool(data.get("truncated")) \
+                    or stop_type == "limit"
+                timings = data.get("timings", {}) or {}
+                pred_n = timings.get("predicted_n")
+                break
+    finally:
+        try:
+            resp.close()
+        except Exception:
+            pass
+    elapsed = time.time() - started
+    if not (raw_text or "").strip():
+        return {"ok": False,
+                "error": "llama-server returned empty content. "
+                         "No text was faked in its place.",
+                "empty": True,
+                "stop_type": stop_type,
+                "raw": last_data}
+    return {"ok": True, "text": raw_text, "truncated": truncated,
+            "stop_type": stop_type,
+            "model_output_tokens": pred_n,
+            "elapsed_seconds": round(elapsed, 2),
+            "tokens_per_second": (
+                round(pred_n / elapsed, 2)
+                if pred_n and elapsed > 0 else None),
+            "prompt_estimate_tokens": max(1, len(prompt) // 4)}
+
+
+def generate_on_server_stream(handle, user_text, context, output_reserve,
+                              timeout_s=300, temperature=0.7,
+                              max_continuations=None, system_prompt=None,
+                              grammar=None, on_progress=None,
+                              on_sentence=None, job_id=None):
+    """One talk turn on a server already running, streamed:
+    sentences reach the caller through on_sentence(sentence,
+    job_id) as soon as each one is complete, instead of the
+    whole reply arriving at the end. The same first-chunk +
+    continuation-legs loop as generate_on_server, with the
+    same merged text, leg sizes, ran-out note, and DONE
+    handling — the only difference is WHEN the words leave:
+    a sentence is handed over the moment it ends, while the
+    brain is still generating the next one. A reasoning
+    model's <think> markup is stripped by a split-tag-safe
+    filter before it can reach a sentence (see
+    tools/stream_reply.py), a sentence is never spoken half
+    finished, and a trailing fragment from a reply that ran
+    out of room is never spoken. on_sentence, when given, is
+    called once per complete sentence, in order, with the
+    job_id the caller gave; a failing callback is ignored.
+    Returns the same ok/error shape as generate_on_server,
+    plus "streamed": True, "sentences_spoken" (how many
+    sentences were handed over), and "think_only" (True when
+    the brain's whole reply was private thinking — nothing
+    was said, and the error says so plainly instead of
+    faking a reply). A stop mid-stream keeps the sentences
+    already spoken: the error return carries the merged text
+    so far and "stopped": True, so the caller can record
+    what was actually said."""
+    if max_continuations is None:
+        max_continuations = continuations_for_reserve(output_reserve)
+    if not isinstance(handle, dict) or "port" not in handle:
+        return {"ok": False,
+                "error": "No running brain server was given to "
+                         "generate on. No text was generated."}
+    # The streaming pipeline state, created before the
+    # generation try so a stop mid-stream can still report
+    # what was already said.
+    from tools import stream_reply as _sr
+    think = _sr.ThinkFilter()
+    buf = _sr.SentenceBuffer()
+    merged = ""
+    sentences_spoken = 0
+    with _lock_for(("llama", handle["port"])):
+        clear_stop()
+        try:
+            prompt = build_prompt(system_prompt or SYSTEM_PROMPT,
+                                  user_text)
+            budget_error = _prompt_budget_check(prompt, context, output_reserve)
+            if budget_error:
+                return {"ok": False, "error": budget_error}
+            user_text, verify_method, real_tokens = \
+                _shed_to_real_budget(
+                    user_text, context, output_reserve,
+                    handle["port"],
+                    system_prompt or SYSTEM_PROMPT)
+            if user_text is None:
+                return {"ok": False,
+                        "error": ("Prompt too long for this tier: "
+                                  "measured %s tokens with the real "
+                                  "tokeniser, prompt budget is %s. "
+                                  "Shorten the prompt; the output "
+                                  "reserve (%s) is never cut."
+                                  % (real_tokens,
+                                     context - output_reserve,
+                                     output_reserve))}
+            prompt = build_prompt(system_prompt or SYSTEM_PROMPT,
+                                  user_text)
+
+            def _emit(sentences):
+                nonlocal sentences_spoken
+                if on_sentence is None:
+                    return
+                for sentence in sentences or []:
+                    if not (sentence or "").strip():
+                        continue
+                    sentences_spoken += 1
+                    try:
+                        on_sentence(sentence, job_id)
+                    except Exception:
+                        pass
+
+            def _append_text(text):
+                """Append one piece of filtered text to the merged
+                reply and feed it to the sentence buffer, so the
+                merged text and the spoken sentences always
+                agree. Appends directly — a generation's own
+                tokens carry their spacing (a continuation may
+                complete a word cut mid-way). Returns the
+                sentences that became ready."""
+                nonlocal merged
+                if not text:
+                    return []
+                merged = merged + text
+                return buf.feed(text)
+
+            def _run_leg(leg_prompt, is_first):
+                """Stream one leg. Returns the leg's result
+                dict (the _post_completion_stream shape), with
+                "leg_done" True when the leg was a DONE
+                sentinel — the model saying the answer was
+                already complete. Sentences are handed to
+                on_sentence as they complete."""
+                seam = None if is_first else _sr.ContinuationSeam()
+                opening_pending = seam is not None
+
+                def _deliver(text):
+                    nonlocal opening_pending
+                    if not text:
+                        return
+                    if opening_pending:
+                        # The leg's opening words: drop a
+                        # repeat of what was already said
+                        # (at most 12 words) before anyone
+                        # hears them. When words were dropped
+                        # the trim also stripped the leading
+                        # space, so re-join with the usual
+                        # space rule; when nothing was dropped
+                        # the model's own tokens carry their
+                        # spacing — a continuation may complete
+                        # a word cut mid-way ("thr" + "ee"),
+                        # so append directly.
+                        opening_pending = False
+                        trimmed = trim_chunk_overlap(merged, text)
+                        if not trimmed:
+                            return
+                        if trimmed != text:
+                            joined = join_reply_chunks(merged, trimmed)
+                            _emit(_append_text(joined[len(merged):]))
+                        else:
+                            _emit(_append_text(text))
+                        return
+                    _emit(_append_text(text))
+
+                def _on_delta(delta):
+                    filtered = think.feed(delta)
+                    if not filtered:
+                        return
+                    if seam is None:
+                        _deliver(filtered)
+                        return
+                    released = seam.feed(filtered)
+                    if released:
+                        _deliver(released)
+
+                post_kwargs = {}
+                if grammar is not None:
+                    post_kwargs["grammar"] = grammar
+                result = _post_completion_stream(
+                    handle["port"], leg_prompt, output_reserve,
+                    temperature, _on_delta, None, **post_kwargs)
+                if seam is not None:
+                    if seam.is_done:
+                        return dict(result, leg_done=True)
+                    released = seam.finish()
+                    if released:
+                        _deliver(released)
+                    if seam.is_done:
+                        return dict(result, leg_done=True)
+                return result
+
+            # NO-TIMEOUT RULE: generation waits as long as the
+            # brain needs — no timeout is passed to the POST
+            # (timeout=None), whatever timeout_s the caller
+            # gave. timeout_s is kept as a parameter only so
+            # old callers still work; it no longer bounds
+            # anything.
+            try:
+                first = _run_leg(prompt, True)
+            except GenerationStopped:
+                raise
+            except Exception as e:
+                cmd = " ".join(handle.get("cmd") or [])
+                return {"ok": False,
+                        "error": f"Generation failed: {type(e).__name__}: {e}. "
+                                 + (f"Server command was: {cmd}" if cmd else
+                                    f"Server was on port {handle['port']}.")}
+            if not first["ok"]:
+                return first
+            last = first
+            leg_sizes = [len(merged)]
+            total_tokens = first.get("model_output_tokens") or 0
+            total_elapsed = first.get("elapsed_seconds") or 0
+            continuations = 0
+            ran_out = False
+            ran_out_reason = None
+            context_compressed = False
+            compressions_used = 0
+            _report_progress(on_progress, 1, merged, total_tokens,
+                             total_elapsed)
+            while is_cut_off(merged, last.get("truncated"),
+                             last.get("stop_type"),
+                             last.get("model_output_tokens"),
+                             output_reserve):
+                if continuations >= max_continuations:
+                    ran_out = True
+                    ran_out_reason = (
+                        "leg cap reached (%d continuations)"
+                        % max_continuations)
+                    break
+                cont_prompt, cont_err = _continuation_prompt(
+                    user_text, merged, context, output_reserve)
+                if cont_err:
+                    # The context filled mid-reply: the
+                    # continuation prompt does not fit. Fold
+                    # the oldest turns into a summary to free
+                    # room, then continue where it stopped via
+                    # the same loop — instead of giving up with
+                    # the answer half said. One recovery per
+                    # failure: the compressor folds as much as
+                    # it can in one pass, so a second failure
+                    # means there is nothing left to fold, and
+                    # the loop stops honestly. (V40.10
+                    # compress-instead-of-drop — the same hook
+                    # as the non-streamed path.)
+                    compressed = _compress_for_continuation(
+                        user_text, context, output_reserve)
+                    if compressed is not None and \
+                            compressed != user_text:
+                        user_text = compressed
+                        context_compressed = True
+                        compressions_used += 1
+                        cont_prompt, cont_err = _continuation_prompt(
+                            user_text, merged, context, output_reserve)
+                    if cont_err:
+                        ran_out = True
+                        ran_out_reason = cont_err
+                        break
+                before = len(merged)
+                try:
+                    nxt = _run_leg(cont_prompt, False)
+                except GenerationStopped:
+                    raise
+                except Exception as e:
+                    # The continuation request itself failed:
+                    # keep what was already said and say the
+                    # rest could not be fetched, instead of
+                    # failing the whole turn.
+                    ran_out = True
+                    ran_out_reason = (
+                        "continuation request failed (%s)" % e)
+                    break
+                if not nxt["ok"]:
+                    # An empty continuation with stop_type
+                    # "eos" is the model stopping at once with
+                    # nothing to add — the answer was already
+                    # complete. Any other failure still stops
+                    # the loop honestly as ran-out.
+                    if nxt.get("empty") and \
+                            nxt.get("stop_type") == "eos":
+                        break
+                    ran_out = True
+                    ran_out_reason = (
+                        "continuation failed: %s"
+                        % nxt.get("error", "unknown error"))
+                    break
+                continuations += 1
+                added = len(merged) - before
+                if nxt.get("leg_done"):
+                    leg_sizes.append(0)
+                    break
+                if added <= 0:
+                    leg_sizes.append(0)
+                    break
+                leg_sizes.append(added)
+                total_tokens += nxt.get("model_output_tokens") or 0
+                total_elapsed += nxt.get("elapsed_seconds") or 0
+                last = nxt
+                _report_progress(on_progress, continuations + 1, merged,
+                                 total_tokens, total_elapsed)
+            # A reply that was all private thinking: nothing
+            # was said, and the error says so plainly instead
+            # of faking a reply. (An empty first leg already
+            # returned above; this is a reply the model DID
+            # generate, all of it inside <think>.)
+            if not (merged or "").strip():
+                return {"ok": False,
+                        "error": ("The brain's reply was all private "
+                                  "thinking — nothing was said, and no "
+                                  "reply was faked in its place."),
+                        "think_only": True,
+                        "streamed": True,
+                        "sentences_spoken": sentences_spoken,
+                        "continuations_used": continuations,
+                        "leg_sizes": leg_sizes,
+                        "ran_out_of_room": bool(ran_out),
+                        "ran_out_reason": ran_out_reason,
+                        "server": handle["server"]["path"],
+                        "server_mode": handle["server"]["mode"],
+                        "port": handle["port"]}
+            # The reply is complete (or ran out): flush the
+            # sentence buffer. A complete reply speaks its
+            # trailing remainder whole; a ran-out reply drops
+            # the half sentence and says so plainly, the note
+            # spoken as a complete sentence of its own.
+            think.finish()
+            if ran_out:
+                buf.flush(False)
+                merged = merged + RAN_OUT_NOTE
+                _emit([RAN_OUT_NOTE.strip()])
+            else:
+                _emit(buf.flush(True))
+            # The merged text is the record: strip it, like the
+            # non-streamed path strips its text — a stripped
+            # think block leaves blank lines behind it, and the
+            # record should read like the reply that was spoken.
+            merged = merged.strip()
+            _server = handle.get("server") or {}
+            out = {"ok": True, "text": merged,
+                   "truncated": bool(ran_out),
+                   "stop_type": last.get("stop_type"),
+                   "model_output_tokens": total_tokens,
+                   "elapsed_seconds": round(total_elapsed, 2),
+                   "tokens_per_second": (
+                       round(total_tokens / total_elapsed, 2)
+                       if total_tokens and total_elapsed > 0 else None),
+                   "prompt_estimate_tokens": max(1, len(prompt) // 4),
+                   "prompt_tokens": (
+                       real_tokens if real_tokens is not None
+                       else max(1, len(prompt) // 4)),
+                   "prompt_tokens_method": verify_method,
+                   "continuations_used": continuations,
+                   "leg_sizes": leg_sizes,
+                   "ran_out_of_room": bool(ran_out),
+                   "ran_out_reason": ran_out_reason,
+                   "context_compressed": context_compressed,
+                   "compressions_used": compressions_used,
+                   "server": _server.get("path"),
+                   "server_mode": _server.get("mode"),
+                   "port": handle["port"],
+                   "streamed": True,
+                   "sentences_spoken": sentences_spoken,
+                   "think_only": False}
+            return out
+        except GenerationStopped:
+            return {"ok": False,
+                    "error": "Generation stopped by the owner.",
+                    "stopped": True,
+                    "text": merged.strip(),
+                    "sentences_spoken": sentences_spoken,
+                    "streamed": True}
+
+
 def _report_progress(on_progress, parts, text, total_tokens,
                      total_elapsed):
     """One progress note to the caller's callback, if it gave one.
@@ -3551,6 +4087,14 @@ def generate_on_server(handle, user_text, context, output_reserve,
             # facts, and the next fix depends on which one it
             # was.
             ran_out_reason = None
+            # V40.10 compress-instead-of-drop: whether the
+            # continuation loop had to fold the oldest turns
+            # into a summary to free room mid-reply, and how
+            # many times — the run log says the reply was
+            # continued on compressed context, not on the full
+            # past.
+            context_compressed = False
+            compressions_used = 0
             _report_progress(on_progress, 1, text, total_tokens,
                              total_elapsed)
             while is_cut_off(text, last.get("truncated"), last.get("stop_type"),
@@ -3564,9 +4108,29 @@ def generate_on_server(handle, user_text, context, output_reserve,
                 cont_prompt, cont_err = _continuation_prompt(
                     user_text, text, context, output_reserve)
                 if cont_err:
-                    ran_out = True
-                    ran_out_reason = cont_err
-                    break
+                    # The context filled mid-reply: the
+                    # continuation prompt does not fit. Fold
+                    # the oldest turns into a summary to free
+                    # room, then continue where it stopped via
+                    # the same loop — instead of giving up with
+                    # the answer half said. One recovery per
+                    # failure: the compressor folds as much as
+                    # it can in one pass, so a second failure
+                    # means there is nothing left to fold, and
+                    # the loop stops honestly.
+                    compressed = _compress_for_continuation(
+                        user_text, context, output_reserve)
+                    if compressed is not None and \
+                            compressed != user_text:
+                        user_text = compressed
+                        context_compressed = True
+                        compressions_used += 1
+                        cont_prompt, cont_err = _continuation_prompt(
+                            user_text, text, context, output_reserve)
+                    if cont_err:
+                        ran_out = True
+                        ran_out_reason = cont_err
+                        break
                 try:
                     nxt = _post_completion(handle["port"], cont_prompt,
                                            output_reserve, temperature,
@@ -3639,6 +4203,8 @@ def generate_on_server(handle, user_text, context, output_reserve,
                    "leg_sizes": leg_sizes,
                    "ran_out_of_room": bool(ran_out),
                    "ran_out_reason": ran_out_reason,
+                   "context_compressed": context_compressed,
+                   "compressions_used": compressions_used,
                    "server": handle["server"]["path"],
                    "server_mode": handle["server"]["mode"],
                    "port": handle["port"]}
@@ -3785,6 +4351,52 @@ def generate_with_server(model_path, user_text, context, output_reserve,
                                   system_prompt=system_prompt,
                                   grammar=grammar,
                                   on_progress=on_progress)
+    finally:
+        if not started.get("already"):
+            stop_server(handle)
+
+
+def generate_with_server_stream(model_path, user_text, context,
+                                output_reserve, timeout_s=300,
+                                temperature=0.7, max_continuations=None,
+                                system_prompt=None, grammar=None,
+                                on_progress=None, on_sentence=None,
+                                job_id=None):
+    """Run one generation through a local llama-server, streamed.
+
+    The streaming twin of generate_with_server: same server
+    reuse/stop semantics (a server already running for this
+    model is reused and left running; a server started fresh
+    here is stopped afterwards), same merged text back — the
+    only difference is WHEN the words leave: complete
+    sentences reach the caller through on_sentence(sentence,
+    job_id) as they finish, while the brain is still
+    generating the next one. A reasoning model's <think>
+    markup is stripped by a split-tag-safe filter before it
+    can reach a sentence (see tools/stream_reply.py), a
+    sentence is never handed over half finished, and a
+    trailing fragment from a reply that ran out of room is
+    never spoken. Returns the same ok/error shape as
+    generate_with_server, plus "streamed": True and
+    "sentences_spoken". A stop mid-stream keeps the sentences
+    already spoken: the error return carries the merged text
+    so far and "stopped": True."""
+    prompt = build_prompt(system_prompt or SYSTEM_PROMPT, user_text)
+    budget_error = _prompt_budget_check(prompt, context, output_reserve)
+    if budget_error:
+        return {"ok": False, "error": budget_error}
+    started = server_for(model_path, context)
+    if not started["ok"]:
+        return {"ok": False, "error": started["error"]}
+    handle = started["handle"]
+    try:
+        return generate_on_server_stream(
+            handle, user_text, context, output_reserve,
+            timeout_s=timeout_s, temperature=temperature,
+            max_continuations=max_continuations,
+            system_prompt=system_prompt, grammar=grammar,
+            on_progress=on_progress, on_sentence=on_sentence,
+            job_id=job_id)
     finally:
         if not started.get("already"):
             stop_server(handle)

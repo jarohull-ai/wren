@@ -56,6 +56,7 @@ import io
 import inspect
 import json
 import os
+import queue
 import re
 import subprocess
 import threading
@@ -911,6 +912,95 @@ class Speaker:
         finally:
             self.speaking = False
 
+    def speak_stream(self, sentence_queue, job_id=None,
+                     job_is_current=None):
+        """Speak sentences from a queue as they arrive (V40.10
+        streaming). sentence_queue yields (sentence, job_id)
+        pairs; a None item ends the stream. A sentence whose
+        job_id is not the job this stream speaks for is dropped
+        — a cancelled job's words never reach the speaker. The
+        speaker waits in silence when the brain is slow; it
+        never fills the gap with filler. job_is_current, when
+        given, is called with this stream's job_id: when it
+        says the job is no longer current (a newer job took
+        over), the stream ends at once. Returns True when the
+        stream ended cleanly (the queue closed), False when it
+        was stopped, superseded, or a TTS failure occurred
+        (last_error set). Never raises."""
+        self.stop_event.clear()
+        self.speaking = True
+        try:
+            while True:
+                if self.stop_event.is_set():
+                    return False
+                if job_is_current is not None:
+                    try:
+                        if not job_is_current(job_id):
+                            return False
+                    except Exception:
+                        pass
+                try:
+                    item = sentence_queue.get(timeout=0.25)
+                except queue.Empty:
+                    # No sentence yet — wait in silence, keep
+                    # checking the stop and the job.
+                    continue
+                if item is None:
+                    return True
+                try:
+                    sentence, sent_job = item
+                except Exception:
+                    continue
+                if sent_job is not None and job_id is not None \
+                        and sent_job != job_id:
+                    continue
+                if not (sentence or "").strip():
+                    continue
+                if not self._speak_one(sentence):
+                    return False
+        except Exception as exc:
+            self.last_error = (
+                "I tried to speak this reply out loud but the voice "
+                "engine failed (%s) — the text reply is still shown."
+                % exc.__class__.__name__)
+            return False
+        finally:
+            self.speaking = False
+
+    def _speak_one(self, sentence):
+        """Speak one sentence through the engine chain (Piper,
+        then pyttsx3, then Windows SAPI), the same order as
+        _speak_all_inner. The _speak_fn test hook, when set,
+        speaks the sentence directly — it is the one-sentence
+        hook, and the streaming path is its caller. Returns
+        True when the sentence was spoken, False on failure or
+        stop (last_error set on a real failure)."""
+        if self._speak_fn is not None:
+            try:
+                return bool(self._speak_fn(sentence))
+            except Exception as exc:
+                self.last_error = (
+                    "the voice engine failed (%s)"
+                    % exc.__class__.__name__)
+                return False
+        errors = []
+        if _piper_available():
+            if self._speak_piper([sentence], errors):
+                return True
+        try:
+            import pyttsx3
+        except Exception:
+            pyttsx3 = None
+        if pyttsx3 is not None:
+            if self._speak_pyttsx3(pyttsx3, [sentence], errors):
+                return True
+        if os.name == "nt":
+            if self._speak_sapi([sentence], errors):
+                return True
+        if errors and not self.stop_event.is_set():
+            self.last_error = errors[-1]
+        return False
+
     def _speak_all_inner(self, text):
         sentences = split_sentences(text)
         if not sentences:
@@ -1273,6 +1363,97 @@ def live_capture_speak(text, headphones=None, timeout=30.0):
 
 
 # -------------------------------------------------------------- voice loop
+
+def _brain_reply_stream(prompt, on_sentence, job_id=None):
+    """Streaming twin of _brain_reply for a heard phrase:
+    sentences reach the caller through on_sentence(sentence,
+    job_id) as they finish, while the brain is still
+    generating the next one. Same persona kernel (current
+    given name + nickname) as _brain_reply, same local brain,
+    same honest failure when it cannot answer — never a fake
+    reply. Returns the generate_stream result dict (ok/text/
+    streamed/sentences_spoken), not a bare string, because the
+    loop reads the merged text from it for the record.
+    Per-sentence guard (brief option A): the identity guard
+    runs on EACH sentence before it is handed over, so a
+    sentence that claims the owner's name as Wren's own is
+    corrected before it is spoken — the whole-reply guard in
+    _brain_reply cannot run here, because the sentences leave
+    before the reply is whole. The merged text is guarded
+    again on return, the same as _brain_reply does. A failing
+    guard leaves the sentence exactly as the brain wrote it.
+    Reflection is skipped in stream mode (it lives in the
+    typed chat/CLI paths, never in the voice loop)."""
+    from tools import brain
+
+    try:
+        from tools import forever_memory as _fm
+        from tools import persona as _personamod
+        _store = _fm.load_memories()
+        prompt = _personamod.prompt_with_persona(
+            prompt, app_name=_fm.app_name(_store),
+            nickname=_fm.app_nickname(_store))
+    except Exception:
+        pass
+    # The identity guard's ground, read once here and reused
+    # for every sentence (best-effort: a failure leaves the
+    # guard inactive, never a broken reply).
+    _owner = ""
+    _app_name = None
+    _app_names = None
+    try:
+        from tools import forever_memory as _fm
+        _store = _fm.load_memories()
+        _owner = _fm.owner_name(_fm.load_people(), _store)
+        _app_name = _fm.app_name(_store)
+        _app_names = _fm.app_names(_store)
+    except Exception:
+        pass
+
+    def _guarded_sentence(sentence, sent_job):
+        try:
+            from tools import identity_guard as _idguard
+            _guarded, _fired = _idguard.guard_reply(
+                sentence, _owner, app_name=_app_name,
+                app_names=_app_names)
+            sentence = _guarded
+        except Exception:
+            pass
+        try:
+            on_sentence(sentence, sent_job)
+        except Exception:
+            pass
+
+    try:
+        g = brain.generate_stream(
+            "chat", prompt, _guarded_sentence, job_id=job_id,
+            max_tokens=200)
+    except Exception as e:
+        return {"ok": False,
+                "error": ("The brain could not answer that — the brain "
+                          "call itself failed (%s). Nothing was lost; "
+                          "say it again if you want me to try again." % e),
+                "streamed": True, "sentences_spoken": 0}
+    if isinstance(g, dict) and g.get("ok") and g.get("text"):
+        try:
+            from tools import identity_guard as _idguard
+            _guarded, _fired = _idguard.guard_reply(
+                g["text"], _owner, app_name=_app_name,
+                app_names=_app_names)
+            if _fired:
+                g = dict(g, text=_guarded)
+        except Exception:
+            pass
+        return g
+    if isinstance(g, dict):
+        return g
+    return {"ok": False,
+            "error": ("The brain could not answer that — I tried to "
+                      "ask it, but it failed (no reason given). "
+                      "Nothing was lost; say it again if you want me "
+                      "to try again."),
+            "streamed": True, "sentences_spoken": 0}
+
 
 def _brain_reply(text):
     """Default reply for a heard phrase: the local brain, or a plain

@@ -329,7 +329,12 @@ def test_switches_every_entry_has_plain_explanation():
                          # Blind modes (Stage 2 S5, 2026-11-11).
                          "blind_modes",
                          # Sync (Stage 2 S8, 2026-11-11).
-                         "sync"}
+                         "sync",
+                         # Save pictures (V40.10, 2026-12-07).
+                         "save_pictures",
+                         # Initiative, reach out, money actions
+                         # (V40.10, 2026-12-08).
+                         "initiative", "reach_out", "money_actions"}
     for s in switches_info.SWITCHES:
         assert s["label"] and len(s["explanation"]) > 40
 
@@ -351,6 +356,57 @@ def _chat_paths(tmp_path):
         "curiosities": str(d / "curiosities.json"),
         "processed": str(d / "processed.json"),
     }
+
+
+def test_chat_turn_already_did_door_stashes_the_fact(monkeypatch, tmp_path):
+    # V40.10: the already-did-it door — Wren already counted
+    # off, for the owner, in the same words, inside the hour,
+    # and it worked. The brain gets the fact (1 line, at the
+    # top of the prompt) and phrases the answer in its own
+    # words instead of doing it again. An explicit redo
+    # bypasses the door: the fact is not stashed.
+    from tools import action_ledger as ledger_mod
+    from tools import do_channel as domod
+    ledger_mod.record(base=tmp_path, action="count_off",
+                      canonical="count_off",
+                      did="counted 62 switches",
+                      for_whom="owner", context="count off",
+                      source="asked", outcome="ok")
+
+    def fake_decide(text, switches, **kw):
+        return {"action": None, "args": {}, "guess": False,
+                "shortlist": [], "decision_prompt": "p"}
+
+    seen = {}
+
+    def fake_generate(task, prompt, **kw):
+        seen["prompt"] = prompt
+        return {"ok": True, "text": "canned reply"}
+
+    monkeypatch.setattr(domod, "decide", fake_decide)
+    monkeypatch.setattr(chatmod.brain, "route",
+                        lambda task, **kw: {"model": "dolphin-1b"})
+    monkeypatch.setattr(chatmod.brain, "generate", fake_generate)
+    monkeypatch.setattr(chatmod.projectmod, "NOTE_PATH",
+                        tmp_path / "current_project.md")
+    paths = _chat_paths(tmp_path)
+    result = chatmod.chat_turn("count off", paths)
+    assert result["ok"] is True
+    assert "I already did this" in seen["prompt"]
+    assert "counted 62 switches" in seen["prompt"]
+    # An explicit redo bypasses the door: no fact stashed.
+    seen.clear()
+    result = chatmod.chat_turn("count off again", paths)
+    assert result["ok"] is True
+    assert "I already did this" not in seen["prompt"]
+    # A different ask does not match: no fact stashed.
+    # ("what time is it" would be answered by the time door
+    # without ever reaching the brain, so it cannot prove the
+    # door did not fire — a plain question is used instead.)
+    seen.clear()
+    result = chatmod.chat_turn("what is the capital of France", paths)
+    assert result["ok"] is True
+    assert "I already did this" not in seen["prompt"]
 
 
 def test_chat_turn_uses_brain_and_logs(monkeypatch, tmp_path):
@@ -830,6 +886,49 @@ def test_switches_tab_has_scrollbar_and_scrolls():
         assert canvas.yview()[0] > before, "scrolling did not move"
         canvas.yview_moveto(0.0)
         assert len(app._switch_vars) == len(switches_info.SWITCHES)
+    finally:
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+
+
+def test_always_listening_reply_is_recorded_once(tmp_path, monkeypatch):
+    """V40.10: the loop's on_reply_complete records exactly one
+    action-ledger entry per reply (streamed or whole) — what
+    Wren said, how, and whether it was interrupted. The ledger
+    is redirected to a temp dir so the test never touches the
+    live self/ ledger."""
+    try:
+        root = tk.Tk()
+    except tk.TclError as e:
+        pytest.skip("no display for the GUI smoke test (%s)" % e)
+    try:
+        root.withdraw()
+        from tools import action_ledger as ledger_mod
+        monkeypatch.setattr(ledger_mod, "BASE", tmp_path)
+        app = WrenGui(root)
+        root.update_idletasks()
+        app._always_listening_record_reply({
+            "text": "Hello world. How are you today?",
+            "job_id": "job-1", "streamed": True,
+            "interrupted": False, "result": {"ok": True}})
+        app._always_listening_record_reply({
+            "text": "The whole reply.",
+            "job_id": "job-2", "streamed": False,
+            "interrupted": True, "result": {"ok": True}})
+        # An empty reply records nothing.
+        app._always_listening_record_reply({
+            "text": "   ", "job_id": "job-3", "streamed": False,
+            "interrupted": False, "result": {"ok": False}})
+        rows = ledger_mod.load(base=tmp_path)
+        assert len(rows) == 2
+        assert rows[0]["action"] == "talk reply"
+        assert rows[0]["said"] == "Hello world. How are you today?"
+        assert rows[0]["did"] == "spoke (streamed)"
+        assert rows[0]["outcome"] == "ok"
+        assert rows[1]["did"] == "spoke"
+        assert rows[1]["outcome"] == "interrupted"
     finally:
         try:
             root.destroy()
@@ -1863,3 +1962,24 @@ def test_startup_load_corrects_a_posted_runner_warning():
     assert app._runner_warning_posted is False
     assert any("The runner is fine after all" in t
                for t in app._seen)
+
+
+# --- Watch-together headphones note (V40.10) --------------------
+# Headphones with a mic are the design target for watching
+# together: the note sits beside the watch_and_listen switch
+# in the Switches tab, in gui/app.py (switches_info.py is
+# untouched — the switch text lives there).
+
+def test_watch_together_switch_carries_headphones_note():
+    """The Switches tab shows a headphones-with-mic note beside
+    the watch-together switch, from the WATCH_TOGETHER_-
+    HEADPHONES_NOTE constant the builder renders."""
+    import inspect
+
+    note = WrenGui.WATCH_TOGETHER_HEADPHONES_NOTE
+    assert "headphones with a mic" in note.lower()
+    assert "speakers" in note
+    assert "mic alone still works" in note
+    build_src = inspect.getsource(WrenGui._build_switches)
+    assert "WATCH_TOGETHER_HEADPHONES_NOTE" in build_src
+    assert '"watch_and_listen"' in build_src

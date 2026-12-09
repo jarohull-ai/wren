@@ -1722,6 +1722,26 @@ def _run_one_step(action, args, switches, base, asked, store=None,
     except Exception:
         verification = None
     _observe_step(action, outcome, asked, base)
+    # Action ledger (V40.10): what Wren just did, so the
+    # already-did-it door can match a repeat of the same ask
+    # later. One record per executed action — the observation
+    # is what was done, the asked text is the context, so a
+    # repeat of the same ask in the same words matches and a
+    # different ask does not. A failed action records as
+    # "failed": tried, not done — it never satisfies the door.
+    try:
+        from tools import action_ledger as _ledgermod
+        _did = (" ".join(str(observation).split())[:200]
+                if observation.strip() else
+                " ".join(str(outcome.get("error") or "").split())[:200])
+        _ledgermod.record(
+            base=base, action=action or "", canonical=action or "",
+            did=_did or None, for_whom="owner",
+            context=_asked_text(action, args, asked),
+            source="asked",
+            outcome="ok" if outcome.get("ok") else "failed")
+    except Exception:
+        pass
     if lessons:
         body = observation or outcome.get("error") or ""
         observation = ("Lesson from last time:\n%s\n\n%s"

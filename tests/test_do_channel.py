@@ -542,6 +542,26 @@ def test_decide_ask_sets_pending(monkeypatch):
 # --- Execute: validation -----------------------------------------------
 
 
+def test_execute_records_the_action_in_the_ledger(tmp_path):
+    # V40.10: the do-channel writer — one ledger entry per
+    # executed action, so the already-did-it door can match a
+    # repeat of the same ask later. The file action reads a
+    # local file, no brain or network needed.
+    from tools import action_ledger as ledger_mod
+    (tmp_path / "note.txt").write_text("the moon is bright tonight",
+                                       encoding="utf-8")
+    result = dc.execute("file", {"path": "note.txt"}, ON,
+                        shortlist=["file"], base=tmp_path,
+                        asked="read note.txt")
+    assert result["ok"] is True
+    rows = ledger_mod.load(base=tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["action"] == "file"
+    assert rows[0]["outcome"] == "ok"
+    assert "moon is bright" in (rows[0].get("did") or "")
+    assert rows[0]["context"] == "read note.txt"
+
+
 def test_execute_refuses_unshortlisted_action():
     result = dc.execute("research", {"query": "weather"}, ON,
                         shortlist=["recall"])

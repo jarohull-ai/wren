@@ -1,4 +1,4 @@
 # Development dependencies for running Wren's test suite.
 # Install with: pip install -r requirements-dev.txt
-# Pinned to the version the suite is tested with (V40.9, Dec 2026).
+# Pinned to the version the suite is tested with (V40.10, Dec 2026).
 pytest==9.2.0

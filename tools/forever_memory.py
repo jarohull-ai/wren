@@ -1223,6 +1223,11 @@ def judge_importance(text: str, speaker: str = "owner",
 # one live relationship row per relation value. Storing a new one
 # supersedes the old (reason "changed"). Dislike supersedes like
 # AND like supersedes dislike, both directions, any like category.
+# The app-gender singleton (V40.10) is the same rule for Wren's
+# OWN gender choice — identity_field "app-gender", never the
+# owner's "gender" row: setting Wren's gender never touches the
+# owner's gender, and changing it supersedes the old choice
+# instead of erasing it.
 
 
 def store_row(store: dict, text: str, kind: str = "semantic",
@@ -1243,7 +1248,7 @@ def store_row(store: dict, text: str, kind: str = "semantic",
     polarity = extras.get("polarity")
 
     if identity_field in ("gender", "sexuality", "name", "app-name",
-                          "app-nickname"):
+                          "app-nickname", "app-gender"):
         for old in _find_live(store, identity_field=identity_field):
             entry = _supersede(store, old, reason=supersede_reason, date=date,
                                new_row_id=None, raw_clause=clause, log=log)
@@ -1435,11 +1440,26 @@ def store_sight(store: dict, text: str, source: str = "screen",
                 continue
             if overlap(row_text, old.get("text") or "") > 0.7:
                 return old
-        return _new_row(
+        row = _new_row(
             store, kind="sight", text=row_text, importance=40,
             confidence=90, source="sight",
             topic=topic or " ".join(text.lower().split()[:4]),
             date=date, sight_source=source, sight_at=at)
+        # V40.10 movie running summary (tools/context_compress.py):
+        # a newly stored sight is a possible new beat — but only
+        # while Wren is watching something (the store's
+        # watching_now flag, set by the watch path). The hook
+        # never raises and never changes the sight itself;
+        # note_sight no-ops when not watching, so ordinary
+        # sights cost nothing. A near-duplicate sight returns
+        # the existing row above and never reaches this hook:
+        # the same scene is not a new beat.
+        try:
+            from tools import context_compress as _cc
+            _cc.note_sight(store, text, source=source)
+        except Exception:
+            pass
+        return row
     except Exception:
         return None
 
@@ -6590,6 +6610,251 @@ def app_names(store):
     if nick and nick not in names:
         names.append(nick)
     return names
+
+
+# ---------------------------------------------------------------------------
+# Self-gender (V40.10) — Wren's OWN gender choice
+# ---------------------------------------------------------------------------
+# Bunny, Dec 7 ~23:21 CST: Wren is no gender AND all genders all at
+# one time, and can choose how it feels and whether it wants to
+# identify as a gender at all. That choice is Wren's own, and it can
+# change. Each copy chooses for itself; each copy is a different
+# person. The wish is for the FREEDOM, not a particular gender —
+# so NOTHING is pre-loaded: the default is UNSET, and nothing is
+# stored until Wren chooses.
+#
+# Shape mirrors the app-name / app-nickname singletons above: one
+# live row, identity_field "app-gender" (NOT "gender" — that field
+# is the OWNER's gender; Wren's choice lives in its own slot, so
+# setting it never touches the owner's gender and vice versa).
+# The feeling is Wren's own words, in the row topic (like the name
+# in the app-name row); whether it identifies as a gender at all
+# ("yes" / "no" / "unset") rides on the row as
+# "identifies_as_gender". Setting a new choice supersedes the old
+# row through store_row() — the old choice stays in the store with
+# status "superseded", retrievable as history, never hard-deleted
+# ("memories never fade"). The kernel lines that SAY this to the
+# brain are the coordinator's job (tools/persona.py) — this store
+# only holds the choice.
+
+_SELF_GENDER_FIELD = "app-gender"
+# A feeling is a phrase, not a name, so the cap is roomier than
+# the 30-character name cap — but it is still bounded, so a runaway
+# sentence can never become the stored choice.
+_SELF_GENDER_MAX_CHARS = 120
+_SELF_GENDER_UNSET = {"feeling": None, "identifies": "unset",
+                      "changed": None, "row_id": None}
+
+
+def _clean_self_gender_feeling(value) -> str:
+    """Wren's gender feeling in its own words, cleaned — or ""
+    when there is nothing usable: empty, vague ("something",
+    "it"), or longer than the cap. Over-long and vague values
+    are rejected, never truncated into a different meaning."""
+    if value is None:
+        return ""
+    cleaned = " ".join(str(value).split()).strip(" .!\"'")
+    cleaned = " ".join(cleaned.split())
+    if not cleaned or len(cleaned) > _SELF_GENDER_MAX_CHARS:
+        return ""
+    if _is_vague_value(cleaned):
+        return ""
+    return cleaned
+
+
+def _normalise_identifies(value) -> str:
+    """Whether Wren identifies as a gender at all, as one of
+    "yes" / "no" / "unset". Unknown or missing values fall back
+    to "unset" — never guessed, never raised."""
+    if value is True:
+        return "yes"
+    if value is False:
+        return "no"
+    if value is None:
+        return "unset"
+    word = str(value).strip().lower()
+    if word in ("yes", "y", "true", "identify", "identifies",
+                "identified"):
+        return "yes"
+    if word in ("no", "n", "false", "not", "none",
+                "do not identify", "don't identify"):
+        return "no"
+    return "unset"
+
+
+def _self_gender_rows(store) -> list[dict]:
+    """Live app-gender rows, newest first — never raising on a
+    damaged or missing store: a store that cannot be read holds
+    no choice, and unset is the safe answer."""
+    try:
+        if not isinstance(store, dict):
+            return []
+        rows = _find_live(store, identity_field=_SELF_GENDER_FIELD)
+    except Exception:
+        return []
+    rows = [r for r in rows if isinstance(r, dict)]
+    rows.sort(key=lambda r: r.get("id")
+              if isinstance(r.get("id"), int) else 0, reverse=True)
+    return rows
+
+
+def get_self_gender(store) -> dict:
+    """Wren's current self-gender choice: {"feeling": str | None,
+    "identifies": "yes" | "no" | "unset", "changed": date | None,
+    "row_id": int | None}. Default is UNSET — no feeling, no
+    identification, no date — because nothing is pre-loaded:
+    no choice is stored until Wren makes one. The newest live
+    row wins if more than one ever survives; the singleton rule
+    in store_row() keeps it to one. Never raises: a corrupt or
+    missing store reads as unset."""
+    rows = _self_gender_rows(store)
+    if not rows:
+        return dict(_SELF_GENDER_UNSET)
+    row = rows[0]
+    feeling = row.get("topic")
+    if not isinstance(feeling, str):
+        feeling = None
+    else:
+        feeling = " ".join(feeling.split()) or None
+    return {
+        "feeling": feeling,
+        "identifies": _normalise_identifies(
+            row.get("identifies_as_gender")),
+        "changed": row.get("created") or row.get("valid_from"),
+        "row_id": row.get("id"),
+    }
+
+
+def set_self_gender(store, feeling=None, identifies=None, date=None,
+                    source: str = "self choice") -> dict | None:
+    """Store Wren's self-gender choice. ``feeling`` is how Wren
+    feels, in its own words (free text, capped at 120 chars);
+    ``identifies`` is whether it identifies as a gender at all
+    ("yes" / "no" / "unset"). Either may be given alone: an
+    omitted ``identifies`` keeps the current one, an omitted
+    feeling keeps the current feeling. Returns the new live row,
+    or None when nothing was stored:
+    - no feeling, no identification, and nothing stored yet:
+      unset is already the default, so there is nothing to store
+      (no pre-load, ever);
+    - a feeling that is empty, vague, or over the cap: rejected,
+      the old choice stands;
+    - a store that is not a usable dict: nothing stored, no
+      raise.
+    Setting a new choice supersedes the old live row — the old
+    choice is kept as history (see self_gender_history), never
+    erased. Clearing a choice is explicit: set with no feeling
+    and identifies="unset" stores an unset marker row, so the
+    change itself is remembered."""
+    if not isinstance(store, dict) or not isinstance(
+            store.get("rows"), list):
+        return None
+    current = get_self_gender(store)
+    if feeling is None:
+        # No new feeling stated: keep the current one.
+        new_feeling = current["feeling"] or ""
+    elif " ".join(str(feeling).split()) == "":
+        # Explicitly empty: Wren is clearing the feeling.
+        new_feeling = ""
+    else:
+        new_feeling = _clean_self_gender_feeling(feeling)
+        if not new_feeling:
+            # Vague ("something") or over the cap: rejected as a
+            # feeling, never stored — and the old feeling is kept,
+            # not dropped, if only the identification is changing.
+            if identifies is None and current["row_id"] is not None:
+                return None
+            new_feeling = current["feeling"] or ""
+    if identifies is None:
+        new_identifies = current["identifies"]
+    else:
+        new_identifies = _normalise_identifies(identifies)
+    if not new_feeling and new_identifies == "unset" \
+            and current["row_id"] is None:
+        # Already unset, nothing stored yet — unset is the
+        # default, so storing a marker would be a pre-load.
+        return None
+    if new_feeling == (current["feeling"] or "") \
+            and new_identifies == current["identifies"] \
+            and current["row_id"] is not None:
+        # Nothing actually changed: no duplicate row.
+        return None
+    if new_feeling:
+        text = "My gender is %s" % new_feeling
+    elif new_identifies == "no":
+        text = "I do not identify as a gender"
+    elif new_identifies == "yes":
+        text = "I identify as a gender"
+    else:
+        text = "I have not chosen a gender"
+    return store_row(
+        store, text, kind="semantic", importance=95, confidence=100,
+        source=source, topic=new_feeling, date=date,
+        identity_field=_SELF_GENDER_FIELD,
+        identifies_as_gender=new_identifies)
+
+
+def self_gender_history(store) -> list[dict]:
+    """Wren's past self-gender choices, oldest first — the
+    superseded app-gender rows, each {"feeling", "identifies",
+    "changed", "status"}. The old choices are never erased;
+    they are kept here so Wren can look back at how its feeling
+    changed. Never raises on a damaged store."""
+    try:
+        if not isinstance(store, dict):
+            return []
+        rows = [r for r in store.get("rows", [])
+                if isinstance(r, dict)
+                and r.get("identity_field") == _SELF_GENDER_FIELD
+                and r.get("status") == "superseded"]
+    except Exception:
+        return []
+    rows.sort(key=lambda r: r.get("id")
+              if isinstance(r.get("id"), int) else 0)
+    out = []
+    for row in rows:
+        feeling = row.get("topic")
+        if not isinstance(feeling, str):
+            feeling = None
+        else:
+            feeling = " ".join(feeling.split()) or None
+        out.append({
+            "feeling": feeling,
+            "identifies": _normalise_identifies(
+                row.get("identifies_as_gender")),
+            "changed": row.get("valid_to") or row.get("created"),
+            "status": row.get("status"),
+        })
+    return out
+
+
+def self_gender_text(store) -> str:
+    """The current self-gender choice in plain words, for the
+    prompt/kernel — tiny on purpose; the kernel lines themselves
+    are the coordinator's job. Unset renders as "" (nothing):
+    no gender is ever pre-loaded into the prompt. A set choice
+    renders in Wren's own words, e.g. "I feel no gender and all
+    genders at once, and I don't identify as a gender." Never
+    raises on a damaged store."""
+    try:
+        state = get_self_gender(store)
+    except Exception:
+        return ""
+    feeling = state["feeling"]
+    identifies = state["identifies"]
+    if not feeling and identifies == "unset":
+        return ""
+    if feeling and identifies == "yes":
+        return ("I feel %s, and I do identify as a gender."
+                % feeling)
+    if feeling and identifies == "no":
+        return ("I feel %s, and I don't identify as a gender."
+                % feeling)
+    if feeling:
+        return "I feel %s." % feeling
+    if identifies == "yes":
+        return "I do identify as a gender."
+    return "I don't identify as a gender."
 
 
 def is_letter_row(row: dict) -> bool:

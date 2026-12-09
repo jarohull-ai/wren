@@ -607,7 +607,7 @@ def _check_starter_model(base, py=None):
         from tools.fetch_model import MODEL_BYTES, MODEL_NAME, MODEL_SHA256
         path = Path(base) / "models" / MODEL_NAME
         if not path.is_file():
-            return None, ("The starter model (Dolphin 1B, 771 MB) "
+            return None, ("The starter model (Qwen 4B, 2.71 GB) "
                           "is not downloaded yet — Wren works, it "
                           "just cannot think out loud yet. Run the "
                           "installer again, or run: %s "

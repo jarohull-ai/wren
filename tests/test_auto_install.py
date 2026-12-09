@@ -961,24 +961,31 @@ def test_installer_gpu_step_says_so_on_battery(
 
 def test_enough_disk_true_false_and_unknown(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    # Free 2 GB: room for the 771 MB starter model + headroom.
+    # Free 4 GB: room for the 2.71 GB starter model + headroom.
+    monkeypatch.setattr(
+        automod.shutil, "disk_usage",
+        lambda p: SimpleNamespace(total=10 * 1024 ** 3,
+                                  used=6 * 1024 ** 3,
+                                  free=4 * 1024 ** 3))
+    assert automod.enough_disk(tmp_path, automod.MODEL_BYTES) is True
+    # Free 2 GB: not room for 2.71 GB + 100 MB headroom.
     monkeypatch.setattr(
         automod.shutil, "disk_usage",
         lambda p: SimpleNamespace(total=10 * 1024 ** 3,
                                   used=8 * 1024 ** 3,
                                   free=2 * 1024 ** 3))
-    assert automod.enough_disk(tmp_path, 771 * 1024 * 1024) is True
-    # Free 500 MB: not room for 771 MB + 100 MB headroom.
+    assert automod.enough_disk(tmp_path, automod.MODEL_BYTES) is False
+    # Free 500 MB: not room for 2.71 GB + 100 MB headroom.
     monkeypatch.setattr(
         automod.shutil, "disk_usage",
         lambda p: SimpleNamespace(total=10 * 1024 ** 3,
                                   used=9500 * 1024 * 2,
                                   free=500 * 1024 * 1024))
-    assert automod.enough_disk(tmp_path, 771 * 1024 * 1024) is False
+    assert automod.enough_disk(tmp_path, automod.MODEL_BYTES) is False
     # Unmeasurable: never blocks the install.
     monkeypatch.setattr(
         automod, "disk_free_bytes", lambda p: None)
-    assert automod.enough_disk(tmp_path, 771 * 1024 * 1024) is True
+    assert automod.enough_disk(tmp_path, automod.MODEL_BYTES) is True
 
 
 def test_disk_free_bytes_bad_path_is_none():
@@ -998,7 +1005,7 @@ def test_installer_starter_skips_when_disk_full(tmp_path, monkeypatch,
     assert calls == [], "a full disk must never start a download"
     out = capsys.readouterr().out
     assert "not enough free disk space" in out
-    assert "771 MB" in out
+    assert "2.71 GB" in out
 
 
 def test_installer_small_models_skip_when_disk_full(tmp_path, monkeypatch,
@@ -1129,17 +1136,28 @@ def test_installer_daemon_success(tmp_path, capsys):
 # Installer: low-memory plain line (Bunny Nov 16 ~18:28)
 # ----------------------------------------------------------------
 
-def test_say_memory_line_warns_under_4gb(capsys):
+def test_say_memory_line_warns_under_8gb(capsys):
+    # V40.10: the 4B starter needs about 3 GB free, so the
+    # warning fires under 8 GiB total — a 4–6 GiB machine
+    # rarely has 3 GB free once the OS is up.
     installmod._say_memory_line(
         probe={"total_ram_bytes": 2 * 1024 ** 3})
     out = capsys.readouterr().out
     assert "about 2.0 GB of memory" in out
-    assert "1 GB free" in out
+    assert "3 GB free" in out
+    installmod._say_memory_line(
+        probe={"total_ram_bytes": 6 * 1024 ** 3})
+    out = capsys.readouterr().out
+    assert "about 6.0 GB of memory" in out
+    assert "3 GB free" in out
 
 
 def test_say_memory_line_quiet_at_8gb_and_when_unknown(capsys):
     installmod._say_memory_line(
         probe={"total_ram_bytes": 8 * 1024 ** 3})
+    assert capsys.readouterr().out == ""
+    installmod._say_memory_line(
+        probe={"total_ram_bytes": 16 * 1024 ** 3})
     assert capsys.readouterr().out == ""
     installmod._say_memory_line(probe={})
     assert capsys.readouterr().out == ""

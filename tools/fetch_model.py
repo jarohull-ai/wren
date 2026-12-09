@@ -1,4 +1,4 @@
-"""Background download of Wren's starter model (Dolphin 1B).
+"""Background download of Wren's starter model (Qwen 4B).
 
 Started detached by install.py so the install finishes fast and
 Wren works right away; the brain switches on when the file lands.
@@ -8,7 +8,7 @@ Behaviour, all in plain words, never raises:
 - Resumable: an existing models/<name>.part is continued with an
   HTTP Range request; a server that ignores Range restarts clean.
 - Size-checked: the finished file must be exactly the expected
-  size (807,697,440 bytes for the real starter model); anything
+  size (2,707,514,688 bytes for the real starter model); anything
   else is refused and the .part is kept for another try. A
   half-file is NEVER presented as a model — the final name
   appears only on an exact-size match.
@@ -32,18 +32,19 @@ import sys
 import urllib.request
 from pathlib import Path
 
-MODEL_URL = ("https://huggingface.co/bartowski/Dolphin3.0-Llama3.2-1B-GGUF/"
-             "resolve/main/Dolphin3.0-Llama3.2-1B-Q4_K_M.gguf")
-MODEL_NAME = "Dolphin3.0-Llama3.2-1B-Q4_K_M.gguf"
-MODEL_BYTES = 807697440  # 771 MiB, verified 2026-11-03 (see MODEL_GUIDE.md)
-# The official SHA-256 of the 1B file (V32, verified Nov 17 2026
-# against Hugging Face's LFS record AND the dev tree's own copy,
-# which hashes to exactly this value). A file with the right size
-# and the wrong hash is a damaged download — it is refused and
-# fetched again, never presented as a model. The 3B/8B/coder/
-# vision hashes live in tools/runner.py KNOWN_MODEL_SHA256.
-MODEL_SHA256 = ("7ed39ee0638e18d3e47bf12e60e917c792ca5332606a72bd"
-                "1882ab1f62a13a7a")
+MODEL_URL = ("https://huggingface.co/mradermacher/"
+             "Huihui-Qwen3.5-4B-abliterated-GGUF/resolve/main/"
+             "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf")
+MODEL_NAME = "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf"
+MODEL_BYTES = 2707514688  # ~2.71 GB (2.52 GiB), verified 2026-12-08
+# The official SHA-256 of the 4B file (V40.10, verified Dec 8 2026
+# against the on-disk copy, which hashes to exactly this value).
+# A file with the right size and the wrong hash is a damaged
+# download — it is refused and fetched again, never presented as
+# a model. The 3B/8B/coder/vision hashes live in tools/runner.py
+# KNOWN_MODEL_SHA256.
+MODEL_SHA256 = ("423f10b6ec2d99c3378143d7cd3b80eb4887b3ed9210310"
+                "3ac59173b404f4f7c")
 
 CHUNK = 1024 * 1024  # 1 MB reads; status rewritten every 10 MB
 

@@ -106,7 +106,121 @@ def _key(item):
     return str(item)
 
 
-def due_now(reminders, now=None, fired_path=None):
+import re as _re
+
+_EVENT_UID_RE = _re.compile(r"\(event\s+([^()\s]+)\)")
+_MINUTES_BEFORE_RE = _re.compile(r"(\d+)\s+minutes?\s+before")
+
+
+def _anchor_from_text(item):
+    """The event anchor encoded in a reminder's text:
+    "Dentist (30 minutes before, event evt-dentist)".
+    Deadlines.md is markdown — only date + text survive its
+    round-trip — so the anchor rides in the text, like the
+    short reminders' due date+time. Returns (uid, minutes)
+    or (None, None). Never raises."""
+    try:
+        text = item.get("text") if isinstance(item, dict) \
+            else str(item)
+        uid_match = _EVENT_UID_RE.search(text or "")
+        if not uid_match:
+            return None, None
+        minutes_match = _MINUTES_BEFORE_RE.search(text or "")
+        try:
+            minutes = int(minutes_match.group(1)) \
+                if minutes_match else 0
+        except (TypeError, ValueError):
+            minutes = 0
+        return uid_match.group(1), minutes
+    except Exception:
+        return None, None
+
+
+def _display_text(item):
+    """A reminder's text as shown: the "(event <uid>)" anchor
+    is machine detail, never shown to the owner — the
+    "(30 minutes before)" part stays, it says what the
+    reminder is. Never raises."""
+    try:
+        text = item.get("text") if isinstance(item, dict) \
+            else str(item)
+        return _EVENT_UID_RE.sub("", text or "").strip()
+    except Exception:
+        return str(item) if not isinstance(item, dict) else ""
+
+
+def _event_anchor(item, base=None):
+    """The event an event-anchored reminder points at, read
+    FRESH from the local calendar — never a cached decision.
+    Returns (event, dead): event is the dict (or None), dead
+    is True when the item is anchored to an event that is
+    gone (cancelled) — a dead anchor never fires. An item
+    with no anchor returns (None, False). The anchor is read
+    from the item's dict keys when present, else parsed from
+    its text. Never raises."""
+    try:
+        if not isinstance(item, dict):
+            return None, False
+        uid = (item.get("event_uid") or "").strip()
+        if not uid:
+            uid, _minutes = _anchor_from_text(item)
+        if not uid:
+            return None, False
+        from tools import calendar as _calmod
+        for event in _calmod._store_events(base):
+            if str(event.get("uid") or "") == uid:
+                return event, False
+        return None, True
+    except Exception:
+        return None, False
+
+
+def _event_anchor_due(item, now, base=None):
+    """True when an event-anchored reminder is due: now is at
+    or past the event's CURRENT start minus minutes_before.
+    The event is re-read fresh every call, so a moved event
+    moves the reminder with it, and a cancelled event kills
+    it (never due). Never raises; False when unresolvable."""
+    try:
+        event, dead = _event_anchor(item, base)
+        if dead or event is None:
+            return False
+        from tools import calendar as _calmod
+        start = _calmod._event_dt(event.get("start"))
+        if start is None:
+            return False
+        try:
+            minutes = int(item.get("minutes_before") or 0)
+        except (TypeError, ValueError):
+            minutes = 0
+        if not minutes:
+            _uid, minutes = _anchor_from_text(item)
+            minutes = minutes or 0
+        from datetime import timedelta as _timedelta
+        return now >= start - _timedelta(minutes=minutes)
+    except Exception:
+        return False
+
+
+def dead_event_reminders(reminders, base=None):
+    """Event-anchored reminders whose event is gone
+    (cancelled) — they died with it and should be dropped,
+    never fired. Returns the dead items, in order. Never
+    raises."""
+    try:
+        if isinstance(reminders, dict):
+            reminders = reminders.get("items") or []
+        dead = []
+        for item in reminders or []:
+            _event, is_dead = _event_anchor(item, base)
+            if is_dead:
+                dead.append(item)
+        return dead
+    except Exception:
+        return []
+
+
+def due_now(reminders, now=None, fired_path=None, base=None):
     """The reminders due right now that have not fired yet.
     reminders is the tracker list (dicts with date/text, or
     plain strings) — or the whole reminders() dict, whose
@@ -124,6 +238,29 @@ def due_now(reminders, now=None, fired_path=None):
     fired = _load_fired(fired_path)
     due = []
     for item in reminders or []:
+        # Event-anchored (V40.10, Gate 4): "remind me 30
+        # minutes before my dentist" fires off the event's
+        # CURRENT start, re-read fresh every tick — a moved
+        # event moves the reminder with it, a cancelled event
+        # kills it (never due, never fired). The stored date
+        # is only where it was when it was made. The anchor
+        # is read from the item's keys when present, else
+        # parsed from its text (deadlines.md only keeps date
+        # + text). An anchored item NEVER takes the date-only
+        # path below — its date is the event's day, not a
+        # firing day.
+        _anchor_uid, _anchor_minutes = _anchor_from_text(item) \
+            if isinstance(item, dict) else (None, None)
+        if isinstance(item, dict) and (
+                item.get("event_uid") or _anchor_uid):
+            _event, is_dead = _event_anchor(item, base)
+            if is_dead:
+                continue
+            if _event_anchor_due(item, now, base):
+                key = _key(item)
+                if key not in fired:
+                    due.append(item)
+            continue
         text = item.get("text") if isinstance(item, dict) else str(item)
         when = _parse_time(text)
         if when is None:
@@ -386,7 +523,7 @@ def fire_line(item):
         # A dated-memory reminder already carries its exact
         # firing line (what, when, where it came from).
         return item["line"]
-    text = item.get("text") if isinstance(item, dict) else str(item)
+    text = _display_text(item)
     return "Reminder: %s" % text
 
 

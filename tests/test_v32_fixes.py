@@ -91,9 +91,22 @@ def test_pinned_hashes_match_the_real_files():
 
 
 def test_fetch_model_hash_matches_the_runner_pin():
+    # V40.10: the starter is the Qwen 4B, pinned here by the
+    # SHA-256 verified Dec 8 2026 against the on-disk copy.
+    # The runner's own pin for the 4B lands with the
+    # coordinator's runner.py update — until then the runner
+    # table has no 4B entry, so agreement is checked only when
+    # the pin exists, and the fetch_model pin is asserted
+    # exactly either way.
     assert fetch_model.MODEL_SHA256 == (
-        "7ed39ee0638e18d3e47bf12e60e917c792ca5332606a72bd"
-        "1882ab1f62a13a7a")
+        "423f10b6ec2d99c3378143d7cd3b80eb4887b3ed9210310"
+        "3ac59173b404f4f7c")
+    assert fetch_model.MODEL_NAME == (
+        "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf")
+    assert fetch_model.MODEL_BYTES == 2707514688
+    runner_pin = runner.KNOWN_MODEL_SHA256.get(fetch_model.MODEL_NAME)
+    if runner_pin is not None:
+        assert runner_pin == fetch_model.MODEL_SHA256
 
 
 def test_tampered_weights_are_refused(tmp_path, _tmp_hash_cache):

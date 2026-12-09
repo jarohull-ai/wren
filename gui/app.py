@@ -2072,6 +2072,47 @@ class WrenGui:
         except Exception:
             pass
 
+    def _stream_replies(self):
+        """The stored stream-replies mode ("auto" / "on" /
+        "off"). Unknown or missing values fall back to
+        "auto"."""
+        try:
+            mode = switches_info.read_switches().get(
+                "stream_replies", "auto")
+        except Exception:
+            return "auto"
+        return mode if mode in ("auto", "on", "off") else "auto"
+
+    def _set_stream_replies(self, mode):
+        """The Auto/On/Off segmented row: writes the stored
+        mode. A failed save leaves the mode as it was. Never
+        raises."""
+        mode = mode if mode in ("auto", "on", "off") else "auto"
+        try:
+            ok, msg = switches_info.set_stream_replies(mode)
+        except Exception:
+            ok, msg = False, ""
+        if not ok:
+            self._set_status(msg or "Stream replies did not change.")
+            return
+        self._refresh_stream_replies_row()
+
+    def _refresh_stream_replies_row(self):
+        """The Stream replies row's pressed states follow the
+        stored mode — the same shape as the Vision mode row.
+        Never raises — a missing row is a no-op."""
+        try:
+            mode = self._stream_replies()
+            for value, btn in getattr(
+                    self, "_stream_replies_btns", {}).items():
+                try:
+                    btn.state(["pressed"] if value == mode
+                              else ["!pressed"])
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
     def _explain_realtime_once(self):
         """The first Real-time flip explains itself once, in
         plain words, in chat — what the mode does, that the
@@ -3489,8 +3530,11 @@ class WrenGui:
         # old code passed the whole dict to due_now(), which
         # iterates dict keys, so nothing ever fired. The
         # list is unwrapped here AND in due_now itself.
+        # Event-anchored reminders (V40.10, Gate 4) resolve
+        # their event fresh from the local calendar, so the
+        # base is passed for the re-read.
         try:
-            due = remindmod.due_now(items)
+            due = remindmod.due_now(items, base=BASE)
         except Exception:
             due = []
         for item in due:
@@ -3685,6 +3729,23 @@ class WrenGui:
                         _health_cache["findings"] = hwmod.check_all()
                     except Exception:
                         _health_cache["findings"] = []
+                # Calendar (V40.10, Gate 4): a conflict is a
+                # finding ("two things at 3pm"), and a stale
+                # copy with events in it is a finding too. A
+                # plain next event is NOT a finding — it is a
+                # thought for the picker, not an alarm. The
+                # health watch's own daily dedupe tells each
+                # finding at most once a day.
+                try:
+                    from tools import calendar as _calmod
+                    _cal_findings = _calmod.calendar_findings(
+                        base=BASE)
+                    if _cal_findings:
+                        _health_cache["findings"] = \
+                            list(_health_cache["findings"]) \
+                            + list(_cal_findings)
+                except Exception:
+                    pass
                 return list(_health_cache["findings"])
 
             # Self-review (V28, item 9): on a quiet tick the
@@ -3792,6 +3853,91 @@ class WrenGui:
                     if (w.get("name") or "").strip()]
             except Exception:
                 letters_waiting = []
+            # Forgot-to-tell (V40.10, Gate 2 — speak up):
+            # things Wren meant to tell the owner but has not
+            # yet — a message for the owner it never passed on,
+            # or a message it decided not to deliver. Oldest
+            # first, one per release; the picker's repeat guard
+            # skips one already spoken. The owner names come
+            # from the people book, the same as the picker
+            # above.
+            forgot_to_tell = []
+            try:
+                from tools import message_delivery as _mdmod
+                _owner_names = []
+                try:
+                    import tools.speakers as speakermod
+                    _owner_names = speakermod.owner_names(
+                        fm.load_people())
+                except Exception:
+                    _owner_names = []
+                forgot_to_tell = _mdmod.forgot_to_tell_candidates(
+                    base=BASE, owner_names=_owner_names)
+            except Exception:
+                forgot_to_tell = []
+            # Calendar (V40.10, Gate 4): the next event within
+            # the hour, as a picker candidate — a thought, not
+            # an alarm. A conflict never reaches the picker; it
+            # is a health-watch finding instead (see
+            # _health_findings above).
+            calendar_candidates = []
+            try:
+                from tools import calendar as _calmod
+                calendar_candidates = \
+                    _calmod.calendar_pick_candidates(base=BASE)
+            except Exception:
+                calendar_candidates = []
+            # Availability hold (V40.10, Gate 4): while an
+            # event is on, Wren holds non-urgent unprompted
+            # speech and solo acts until it ends — then brings
+            # them up. It NEVER blocks urgent/health items or
+            # owner-initiated talk: only the picker and the
+            # self-access tick actions are held, never the
+            # health watch, wonders, live observations, or the
+            # senses stream. The hold is announced once per
+            # event, not nagged — the announced event's uid is
+            # kept in self/calendar_hold.json, and a new event
+            # announces again.
+            hold_picker = False
+            hold_announce = ""
+            try:
+                from tools import calendar as _calmod
+                _now_event = _calmod.event_now(base=BASE)
+                _hold_path = BASE / "self" / "calendar_hold.json"
+                _hold_uid = ""
+                try:
+                    _hold_uid = json.loads(
+                        _hold_path.read_text(
+                            encoding="utf-8")).get("uid") or ""
+                except Exception:
+                    _hold_uid = ""
+                if _now_event is not None:
+                    hold_picker = True
+                    _uid = str(_now_event.get("uid") or
+                               _now_event.get("summary") or "")
+                    if _uid and _uid != _hold_uid:
+                        _when = _calmod._when_text(_now_event)
+                        hold_announce = (
+                            "You have %s%s — I will hold the "
+                            "small stuff till after."
+                            % ((_now_event.get("summary")
+                               or "something on").strip(),
+                               (" at " + _when) if _when else ""))
+                        try:
+                            _hold_path.write_text(
+                                json.dumps({"uid": _uid},
+                                           indent=2),
+                                encoding="utf-8")
+                        except OSError:
+                            pass
+                elif _hold_uid:
+                    try:
+                        _hold_path.unlink()
+                    except OSError:
+                        pass
+            except Exception:
+                hold_picker = False
+                hold_announce = ""
             thought = thinker.tick(
                 curiosities=cur, memory_rows=rows,
                 busy=busy, followups=fus, interests=ints,
@@ -3799,6 +3945,9 @@ class WrenGui:
                 people_names=people_names,
                 stream_lines=stream_lines,
                 letters_waiting=letters_waiting,
+                forgot_to_tell=forgot_to_tell,
+                calendar=calendar_candidates,
+                hold_picker=hold_picker,
                 proactive_path=BASE / "self" / "proactive_state.json",
                 health_fn=_health_findings,
                 research_fn=lambda: thinkmod.research_thought(sw),
@@ -3817,23 +3966,34 @@ class WrenGui:
             # retries next tick. The repair half only runs when
             # the thinker reached the health step this tick
             # (findings cached) — when it did not, the repair
-            # waits for a tick where it did. Never raises.
-            try:
-                from tools import self_access as _samod
-                _sa_line, _sa_rec = _samod.think_tick_actions(
-                    sw, BASE,
-                    health_findings=_health_cache.get("findings"))
-                if _sa_line and _sa_rec is not None and \
-                        thought is None and \
-                        not traymod.has_thought():
-                    traymod.park({"text": _sa_line,
-                                  "topic": _sa_line[:40],
-                                  "is_question": False,
-                                  "source": "self-access",
-                                  "kind": "self-change"})
-                    _samod.mark_announced(_sa_rec.get("id"), BASE)
-            except Exception:
-                pass
+            # waits for a tick where it did. The availability
+            # hold (V40.10, Gate 4) skips solo acts while an
+            # event is on — they wait until the event ends.
+            # Never raises.
+            if hold_announce and thought is None and \
+                    not traymod.has_thought():
+                traymod.park({"text": hold_announce,
+                              "topic": hold_announce[:40],
+                              "is_question": False,
+                              "source": "calendar hold",
+                              "kind": "calendar-hold"})
+            if not hold_picker:
+                try:
+                    from tools import self_access as _samod
+                    _sa_line, _sa_rec = _samod.think_tick_actions(
+                        sw, BASE,
+                        health_findings=_health_cache.get("findings"))
+                    if _sa_line and _sa_rec is not None and \
+                            thought is None and \
+                            not traymod.has_thought():
+                        traymod.park({"text": _sa_line,
+                                      "topic": _sa_line[:40],
+                                      "is_question": False,
+                                      "source": "self-access",
+                                      "kind": "self-change"})
+                        _samod.mark_announced(_sa_rec.get("id"), BASE)
+                except Exception:
+                    pass
             if thought is not None:
                 # Stage 3 S3-6: the same wiring as the CLI think
                 # tick — the thinker reads its own memory, then
@@ -3953,13 +4113,31 @@ class WrenGui:
                 pstate.note_unprompted_spoken()
             except Exception:
                 pass
+            # Action ledger (V40.10): Wren spoke a thought on
+            # its own — one record, so the already-did-it door
+            # and the self-review can see what Wren said
+            # unprompted. Source "own": nobody asked for it.
+            try:
+                from tools import action_ledger as _ledgermod
+                _ledgermod.record(
+                    action="spoke a thought", canonical=text,
+                    said=text, did="spoke (own thought)",
+                    for_whom="owner", context="thinker release",
+                    source="own", outcome="ok")
+            except Exception:
+                pass
             # Self-expression (V26): a vivid wonder may carry
             # a picture — drawn off the main thread, so a slow
             # picture never blocks the window; the words are
             # already out, the picture joins them when ready.
             # Words only when the gate says no (an abstract
             # wonder, a switch off) — silent,
-            # never an announcement.
+            # never an announcement. A tune (V40.10, Gate 5)
+            # may join it the same way: a thought with a
+            # feeling strong enough to carry a tune, made off
+            # the main thread, the file named in chat when
+            # ready. Instrumental only — never a song with
+            # words.
             try:
                 from tools import thought_picture as _tp
                 _wonder = {"source": thought.get("source"),
@@ -3986,6 +4164,38 @@ class WrenGui:
 
                 self._run_in_thread("Drawing", _draw_wonder,
                                     _show_wonder)
+            except Exception:
+                pass
+            try:
+                from tools import thought_tune as _tt
+                _tune_thought = {"source": thought.get("source"),
+                                 "text": text,
+                                 "topic": thought.get("topic"),
+                                 "feeling": thought.get("feeling"),
+                                 "thought_id": thought.get(
+                                     "thought_id")}
+                _sw3 = dict(sw)
+
+                def _make_tune():
+                    return _tt.maybe_tune_for_release(
+                        _tune_thought, switches=_sw3)
+
+                def _show_tune(ok, value):
+                    # The tune joins the words when ready — the
+                    # file is named in chat, like a picture.
+                    # Never auto-played: if a voice session is
+                    # live, Wren offers to play it aloud.
+                    try:
+                        if ok and isinstance(value, dict) \
+                                and value.get("path"):
+                            self._append_chat(
+                                "Wren", _tt.tune_line(
+                                    text, value["path"]))
+                    except Exception:
+                        pass
+
+                self._run_in_thread("Tuning", _make_tune,
+                                    _show_tune)
             except Exception:
                 pass
         except Exception:
@@ -4068,9 +4278,27 @@ class WrenGui:
                     pstate.note_unprompted_spoken()
                 except Exception:
                     pass
+                # Action ledger (V40.10): Wren spoke a thought
+                # on its own, phrased by the brain — one
+                # record, source "own", like the verbatim
+                # release above.
+                try:
+                    from tools import action_ledger as _ledgermod
+                    _ledgermod.record(
+                        action="spoke a thought", canonical=words,
+                        said=words, did="spoke (brain-phrased thought)",
+                        for_whom="owner", context="thinker release",
+                        source="own", outcome="ok")
+                except Exception:
+                    pass
                 # Self-expression (V26): a vivid wonder may
                 # carry a picture — drawn from the brain's
-                # words, like the verbatim path above.
+                # words, like the verbatim path above. A tune
+                # (V40.10, Gate 5) may join it the same way:
+                # a thought with a feeling strong enough to
+                # carry a tune, made off the main thread, the
+                # file named in chat when ready. Instrumental
+                # only — never a song with words.
                 try:
                     from tools import thought_picture as _tp
                     _wonder = {"source": source,
@@ -4093,6 +4321,35 @@ class WrenGui:
 
                     self._run_in_thread("Drawing", _draw_wonder,
                                         _show_wonder)
+                except Exception:
+                    pass
+                try:
+                    from tools import thought_tune as _tt
+                    _tune_thought = {"source": source,
+                                     "text": words,
+                                     "topic": thought.get("topic"),
+                                     "feeling": thought.get(
+                                         "feeling"),
+                                     "thought_id": thought.get(
+                                         "thought_id")}
+                    _sw3 = dict(sw or {})
+
+                    def _make_tune():
+                        return _tt.maybe_tune_for_release(
+                            _tune_thought, switches=_sw3)
+
+                    def _show_tune(ok, value):
+                        try:
+                            if ok and isinstance(value, dict) \
+                                    and value.get("path"):
+                                self._append_chat(
+                                    "Wren", _tt.tune_line(
+                                        words, value["path"]))
+                        except Exception:
+                            pass
+
+                    self._run_in_thread("Tuning", _make_tune,
+                                        _show_tune)
                 except Exception:
                     pass
 
@@ -6366,7 +6623,19 @@ class WrenGui:
             on_display=self._always_listening_display,
             name_flow=self._name_flow(),
             mouth_fn=self._mouth_moving_labels,
-            headphones=headphones)
+            headphones=headphones,
+            # Streaming (V40.10): short live turns stream —
+            # sentences reach the speaker as they finish,
+            # while the brain is still generating the next
+            # one — through the same brain as the whole-reply
+            # path, with the identity guard per sentence.
+            reply_stream_fn=lambda prompt, on_sentence, job_id: \
+                voicemod._brain_reply_stream(
+                    prompt, on_sentence, job_id),
+            # Exactly one action-ledger record per reply,
+            # streamed or whole — the loop fires this hook
+            # once per reply, never twice, never silently.
+            on_reply_complete=self._always_listening_record_reply)
         self._always_listening_loop = loop
         self._append_chat(
             "Wren",
@@ -6500,6 +6769,35 @@ class WrenGui:
         if not text:
             return
         self.root.after(0, lambda t=text: self._set_status(t))
+
+    def _always_listening_record_reply(self, record_info):
+        """The loop's on_reply_complete (runs in the think
+        worker thread): exactly one action-ledger entry per
+        reply, streamed or whole — what Wren said, how it was
+        said, and whether it was interrupted. The loop fires
+        this hook once per reply, never twice, so the ledger
+        holds one row per reply and the already-did-it door
+        can match on it. Never raises; a failure is silent
+        here (the reply was already spoken and logged)."""
+        try:
+            from tools import action_ledger as _ledgermod
+            info = record_info or {}
+            text = (info.get("text") or "").strip()
+            if not text:
+                return
+            _ledgermod.record(
+                action="talk reply",
+                canonical=" ".join(text.lower().split()),
+                said=text,
+                did=("spoke (streamed)" if info.get("streamed")
+                     else "spoke"),
+                for_whom="owner",
+                context="always-listening room turn",
+                source="listened",
+                outcome=("interrupted" if info.get("interrupted")
+                         else "ok"))
+        except Exception:
+            pass
 
     def _always_listening_remember(self, text, name, is_owner):
         """The mode's memory path (runs in the loop thread):
@@ -8534,6 +8832,34 @@ class WrenGui:
                 command=lambda v=value: self._set_vision_mode(v))
             btn.pack(side="left", padx=2)
             self._vision_mode_btns[value] = btn
+        # Stream replies (V40.10): Auto (the door decides —
+        # live + short streams, deep or complex thinks fully
+        # first), On (always stream), Off (never stream). A
+        # stored setting, not a switch — the same shape as the
+        # Vision mode row above. The pressed button follows
+        # the stored mode, refreshed in _refresh_switches.
+        stream_box = ttk.LabelFrame(inner, text="Stream replies")
+        stream_box.pack(fill="x", pady=3)
+        ttk.Label(
+            stream_box,
+            text=("Auto: Wren decides each time — a short question "
+                  "in a live conversation streams out as it thinks, "
+                  "a deep or complex question thinks fully first. "
+                  "On: replies always stream. Off: replies never "
+                  "stream. Streaming only changes how fast the "
+                  "words come out — never what Wren decides to say."),
+            wraplength=880, justify="left").pack(
+                anchor="w", padx=4, pady=2)
+        stream_row = ttk.Frame(stream_box)
+        stream_row.pack(anchor="w", padx=4, pady=2)
+        self._stream_replies_btns = {}
+        for label, value in (("Auto", "auto"),
+                             ("On", "on"), ("Off", "off")):
+            btn = ttk.Button(
+                stream_row, text=label,
+                command=lambda v=value: self._set_stream_replies(v))
+            btn.pack(side="left", padx=2)
+            self._stream_replies_btns[value] = btn
         self._switch_vars = {}
         for info in switches_info.SWITCHES:
             box = ttk.LabelFrame(inner, text=info["label"])
@@ -8546,6 +8872,15 @@ class WrenGui:
             cb.pack(anchor="w")
             ttk.Label(box, text=info["explanation"], wraplength=880,
                       justify="left").pack(anchor="w", padx=4, pady=2)
+            if info["key"] == "watch_and_listen":
+                # Headphones-with-mic note (V40.10): beside the
+                # watch-together switch, in the same spot as the
+                # ml_training extra labels below — the switch
+                # itself lives in switches_info.py, which this
+                # build does not touch.
+                ttk.Label(box, text=self.WATCH_TOGETHER_HEADPHONES_NOTE,
+                          wraplength=880, justify="left").pack(
+                              anchor="w", padx=4, pady=2)
             if info["key"] == "ml_training":
                 # The spec line (what it needs + what this
                 # machine has, detected in code) and Bunny's
@@ -8701,6 +9036,9 @@ class WrenGui:
         # The Vision mode row's pressed states follow the
         # stored mode, the same as the Original/New row.
         self._refresh_vision_mode_row()
+        # The Stream replies row's pressed states follow the
+        # stored mode the same way.
+        self._refresh_stream_replies_row()
         # The Chat-tab Speak button follows the same switch, so
         # it stays in step when the switch changes on the
         # Switches tab too (V36).
@@ -8772,18 +9110,36 @@ class WrenGui:
         self._refresh_switches()
 
     # -- Models -----------------------------------------------------------
-    # Performance note (V40.9, Bunny's order): the same words as
-    # the GitHub README — real-time conversation needs a powerful
-    # machine, and on a modest PC vision is what slows it most.
+    # Performance note (V40.10, Bunny's order): the same words as
+    # the GitHub README — Wren is designed to run in real time on
+    # a very powerful PC; on a super fast system that is basically
+    # instant; on a lower-spec PC it still works, it just takes
+    # time. (V40.9 had a shorter paraphrase; Bunny's Dec 7
+    # framing is the full README wording.)
     MODELS_PERFORMANCE_NOTE = (
-        "Wren is designed for real-time conversation on a powerful "
-        "machine — a strong CPU, plenty of RAM, and ideally a good "
-        "graphics card. On a more modest PC it still works, but it "
-        "will not keep up in real time: replies take longer, and "
-        "that is most noticeable with vision turned on, since "
-        "watching the screen or camera adds a lot of work. If Wren "
-        "feels slow, try a smaller model, or switch vision to "
+        "Wren is designed to run in real time on a very powerful "
+        "PC — a strong CPU, plenty of RAM, and ideally a good "
+        "graphics card — so it can watch the screen, think about "
+        "what it sees, listen to you, and respond, all at the "
+        "same time. On a super fast system that is basically "
+        "instant. On a lower-spec PC it still works, it just "
+        "takes time: replies come slower, and that is most "
+        "noticeable with vision turned on, since watching the "
+        "screen or camera adds a lot of work. If Wren feels "
+        "slow, try a smaller model, or switch vision to "
         "picture-at-a-time instead of real-time.")
+
+    # Headphones-with-mic note (V40.10): beside the
+    # watch-together switch. Headphones with a mic are the
+    # design target for watching together — without them the
+    # PC's sound comes out of the speakers and back into the
+    # mic. A mic alone still works fine for just talking.
+    WATCH_TOGETHER_HEADPHONES_NOTE = (
+        "Use headphones with a mic for this: with headphones on, "
+        "the PC's sound and your voice stay separate and clear. "
+        "Without headphones, the PC's sound comes out of the "
+        "speakers and back into the mic, so it all gets muddled. "
+        "A mic alone still works fine for just talking to Wren.")
 
     def _build_models(self):
         f = self._tab("Models")
@@ -8813,9 +9169,10 @@ class WrenGui:
         f = inner
         ttk.Button(f, text="Refresh",
                    command=self._models_refresh).pack(anchor="w")
-        # Performance note (V40.9): real-time needs a powerful
-        # machine — at the top of the tab, where someone picking
-        # a brain will see it before choosing a model size.
+        # Performance note (V40.10): real-time needs a very
+        # powerful PC, instant on a super fast system, slower on
+        # a lower-spec one — at the top of the tab, where someone
+        # picking a brain will see it before choosing a model size.
         ttk.Label(f, text=self.MODELS_PERFORMANCE_NOTE,
                   wraplength=900, justify="left").pack(
                       anchor="w", pady=(6, 0))

@@ -174,9 +174,19 @@ def test_persona_kernel_qualifies_press_keys():
     # same qualification — the summary's always-on core is
     # only its FIRST sentence, so the press-keys sentence
     # lives in the fallback/full kernel.
-    assert ("unless App control is on and Wren has planned it "
+    # V40.10: the reach-out condition now comes first
+    # ("unless the reach-out switch is on..."), and the App
+    # control condition follows with "— or".
+    assert ("or App control is on and Wren has planned it "
             "out on its own" in personamod.CAPABILITIES)
     assert "a ground step or an app step may press keys" \
+        in personamod.CAPABILITIES
+    # V40.10 reach-out: sending a message is allowed only
+    # through the reach-out gate, to a named and trusted
+    # person, never to a stranger or a guessed name.
+    assert ("unless the reach-out switch is on and the person "
+            "is named and trusted" in personamod.CAPABILITIES)
+    assert "through the reach-out gate only" \
         in personamod.CAPABILITIES
     # The first sentence (the summary's core) is unchanged.
     assert cap._first_sentence(personamod.CAPABILITIES) == (

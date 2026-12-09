@@ -20,6 +20,8 @@ stub in tests). A failed or empty generation is silence, never a
 canned line.
 """
 
+import re
+
 # The three triggers for speaking about something seen (Bunny, V40.7).
 SIGHT_TRIGGERS = (
     "does not understand something",
@@ -107,13 +109,38 @@ def phrase_prompt(kind, facts):
         return _PROMPTS["sight"].format(facts=facts)
 
 
+def strip_reasoning_tags(text):
+    """Drop a reasoning model's thinking markup from ``text``.
+    Reasoning brains (Qwen3 and friends) wrap their private
+    thinking in <think>...</think> blocks; that markup is never
+    spoken words and never stored — it is thinking out loud that
+    the owner must never see. Removes paired blocks, an unclosed
+    opening tag (and everything after it), and stray closing
+    tags. Returns the cleaned text stripped, or \"\" when nothing
+    usable is left. Never raises."""
+    try:
+        text = str(text or "")
+    except Exception:
+        return ""
+    try:
+        text = re.sub(r"<think(?:ing)?>.*?</think(?:ing)?>",
+                      "", text, flags=re.I | re.S)
+        text = re.sub(r"<think(?:ing)?>.*$", "", text, flags=re.I | re.S)
+        text = re.sub(r"</think(?:ing)?>", "", text, flags=re.I)
+        return text.strip()
+    except Exception:
+        return text.strip()
+
+
 def phrase_with_brain(generate_fn, kind, facts):
     """Ask the brain, once, to phrase ``facts`` in its own words.
     Returns the brain's words stripped, or \"\" when the brain
     says nothing, fails, or gives back nothing usable. Silence is
     a real answer here — never a canned line. ``generate_fn`` takes
     a prompt string and returns a runner-style {\"ok\", \"text\"}
-    dict (or a plain string). Never raises."""
+    dict (or a plain string). Reasoning markup (<think> blocks)
+    is stripped before the words come back — thinking is never
+    spoken. Never raises."""
     try:
         prompt = phrase_prompt(kind, facts)
     except Exception:
@@ -124,11 +151,11 @@ def phrase_with_brain(generate_fn, kind, facts):
         return ""
     try:
         if isinstance(out, str):
-            return out.strip()
+            return strip_reasoning_tags(out)
         if isinstance(out, dict):
             if not out.get("ok", True):
                 return ""
-            return (out.get("text") or "").strip()
+            return strip_reasoning_tags(out.get("text") or "")
     except Exception:
         return ""
     return ""
@@ -140,9 +167,10 @@ def phrase_with_brain(generate_fn, kind, facts):
 # bracketed labels, "To Name:" headers, model names, error codes.
 def has_canned_markers(text):
     """True when ``text`` carries a marker no spoken line should
-    have: a bracketed label like \"[Stopped]\" or a \"To Name:\"
-    header. A plain sentence with a bracketed aside is still
-    flagged — spoken words carry no labels at all. Never raises."""
+    have: a bracketed label like \"[Stopped]\", a \"To Name:\"
+    header, or a reasoning model's <think> markup. A plain
+    sentence with a bracketed aside is still flagged — spoken
+    words carry no labels at all. Never raises."""
     try:
         text = (text or "").strip()
     except Exception:
@@ -150,6 +178,10 @@ def has_canned_markers(text):
     if not text:
         return False
     if "[" in text or "]" in text:
+        return True
+    # Reasoning markup is thinking, never spoken words.
+    lowered = text.lower()
+    if "<think" in lowered or "</think" in lowered:
         return True
     # "To Bunny: ..." — a label header, not a sentence.
     if text.startswith("To ") and ":" in text.split("\n")[0][:40]:

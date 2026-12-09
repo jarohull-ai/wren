@@ -216,6 +216,21 @@ def _handle_command_turn_inner(text, store, people, day, paths=None,
             text, speaker=speaker, base=_tree_base(paths))
         if _guard_reply is not None:
             return _guard_reply
+        # Shared moments (V40.10, human-like idea 5): the
+        # owner telling a shared moment — "remember when we
+        # watched that movie", "we watched a movie together"
+        # — records it as a story Wren can bring up later
+        # ("remember when..."), in its own words. The record
+        # is the reply; the turn does not also go to the
+        # brain.
+        try:
+            from tools import shared_moments as _smmod
+            _sm_reply = _smmod.handle_shared_moment(
+                text, base=_tree_base(paths))
+            if _sm_reply is not None:
+                return _sm_reply
+        except Exception:
+            pass
         # Compound requests (Nov 14): "open Chrome and look up
         # the weather" runs each part through the doors in
         # order, one reply covering both. Every part must look
@@ -410,6 +425,32 @@ def _handle_command_turn_inner(text, store, people, day, paths=None,
             text, switches=_sw, base=_tree_base(paths))
         if _reply is not None:
             return _reply
+        # Saved pictures Wren wants to remember (V40.10):
+        # "remember this", "save a picture of the screen",
+        # "what pictures have you saved", "delete the picture
+        # of X", "don't delete X" — the door answers, or None
+        # and the turn carries on to the brain.
+        from tools import saved_pictures as _savedmod
+        _saved_reply = _savedmod.handle_chat_turn(
+            text, switches=_sw, base=_tree_base(paths))
+        if _saved_reply is not None:
+            return _saved_reply
+        # Message delivery (V40.10): "tell <name> <words>"
+        # stores a message for later delivery, "what messages
+        # are waiting?" lists them, "don't deliver that message
+        # to <name>" records the decline — the door answers, or
+        # None and the turn carries on to the brain.
+        from tools import message_delivery as _msgmod
+        try:
+            from tools import speaker as _speakermod
+            _owner_names = _speakermod.owner_names(people)
+        except Exception:
+            _owner_names = []
+        _msg_reply = _msgmod.handle_chat_turn(
+            text, switches=_sw, base=_tree_base(paths),
+            speaker_name=speaker, owner_names=_owner_names)
+        if _msg_reply is not None:
+            return _msg_reply
         from tools import video_maker as videomod
         video_reply = videomod.handle_chat_turn(
             text, base=_tree_base(paths), background=True)
@@ -1366,6 +1407,42 @@ def chat_turn(text, paths=None, owner_rec=None, attachments=None,
                 base=_tree_base(paths))
         except Exception:
             _situation_block = ""
+        # Day ahead (V40.10, Gate 4): one line — the next
+        # event only ("Next: dentist, 2pm") — in the trimmable
+        # context region beside the situation, shedding before
+        # kernel/request like any other context line. Not the
+        # whole day, never the whole calendar. Empty when
+        # there is nothing next. Guarded, like the rest of
+        # this block.
+        try:
+            from tools import calendar as _calmod
+            _day_ahead = _calmod.day_ahead_line(
+                base=_tree_base(paths))
+        except Exception:
+            _day_ahead = ""
+        # Looking out for Bunny (V40.10, human-like idea 8):
+        # one plain care line when her words say she is tired,
+        # upset, or confused — a fact for the brain, never
+        # words to read out. The brain phrases its own
+        # gentleness in its own words. Empty when there is no
+        # signal. Guarded, like the rest of this block.
+        try:
+            from tools import care as _caremod
+            _care_line = _caremod.care_line(text)
+        except Exception:
+            _care_line = ""
+        # Shared moments (V40.10, human-like idea 5): the
+        # most recent shared story, as one "remember when..."
+        # line — so Wren can bring up something it did with
+        # Bunny, in its own words. Empty when there is no
+        # shared moment yet. Guarded, like the rest of this
+        # block.
+        try:
+            from tools import shared_moments as _smmod
+            _story_line = _smmod.story_line(
+                base=_tree_base(paths))
+        except Exception:
+            _story_line = ""
         # User model (Nov 21, deeper understanding, direction
         # 1): relationships + past corrections, assembled from
         # the people book and the corrections log — the parts
@@ -1412,7 +1489,7 @@ def chat_turn(text, paths=None, owner_rec=None, attachments=None,
                                           style=_style,
                                           app_name=fm.app_name(store),
                                           nickname=fm.app_nickname(store))
-        prompt = _kernel + ("\n\n" + _profile_block if _profile_block else "") + ("\n\n" + _situation_block if _situation_block else "") + ("\n\n" + _user_model_block if _user_model_block else "") + ("\n\n" + _prefs_block if _prefs_block else "") + ("\n\n" + _trust_block if _trust_block else "") + "\n\n" + prompt
+        prompt = _kernel + ("\n\n" + _profile_block if _profile_block else "") + ("\n\n" + _situation_block if _situation_block else "") + ("\n\n" + _day_ahead if _day_ahead else "") + ("\n\n" + _care_line if _care_line else "") + ("\n\n" + _story_line if _story_line else "") + ("\n\n" + _user_model_block if _user_model_block else "") + ("\n\n" + _prefs_block if _prefs_block else "") + ("\n\n" + _trust_block if _trust_block else "") + "\n\n" + prompt
     except Exception:
         pass
     _save_last_cited(used_ids, paths.get("last_cited"))
@@ -1496,6 +1573,60 @@ def chat_turn(text, paths=None, owner_rec=None, attachments=None,
                     "reply, as part of a sentence — never as a "
                     "'To %s:' label or header.\n\n%s"
                     % (_reply_name, _reply_name, prompt))
+            # Message delivery (V40.10): undelivered messages
+            # for the person speaking (or being answered), and
+            # for the owner at conversation start, go at the TOP
+            # of the brain's prompt — prepended last, so no
+            # later block rebuilds over them, and never through
+            # general retrieval (which leaked Violet's message
+            # to Sam in the Dec 7 test). The shown entries are
+            # settled against the reply below, once it is final.
+            try:
+                from tools import message_delivery as _mdmod
+                _delivery_block, _delivery_shown = \
+                    _mdmod.delivery_for_turn(
+                        text, speaker_name=_trust_speaker,
+                        speaker_is_owner=(_speaker == "owner"),
+                        base=_tree_base(paths),
+                        owner_names=speakermod.owner_names(people),
+                        reply_to_name=_reply_name)
+            except Exception:
+                _delivery_block, _delivery_shown = "", []
+            if _delivery_block:
+                prompt = _delivery_block + "\n\n" + prompt
+            # Already-did-it door (V40.10): has Wren already done
+            # this same thing, for this same person, in this same
+            # situation, inside the hour, and did it work? Then
+            # the brain gets the fact (1 line, stashed at the
+            # top of the prompt) and phrases the answer in its
+            # own words — "I already did that" — instead of
+            # doing it again. An uncertain match is phrased as
+            # a question, so the brain asks rather than assumes.
+            # An explicit redo ("do it again", "again", "one
+            # more time") bypasses the door entirely: the owner
+            # is the authority on whether it counts. The door
+            # is a prompt fact, never a refusal — the brain
+            # still answers. Owner turns only: a guest's repeat
+            # is a different person's request.
+            if _speaker == "owner":
+                try:
+                    from tools import action_ledger as _ledgermod
+                    _redo = bool(
+                        re.search(
+                            r"\b(do it again|again|one more time|"
+                            r"redo|repeat (that|it|that one))\b",
+                            text, re.I))
+                    _status, _entry = _ledgermod.already_did(
+                        base=_tree_base(paths), action=text,
+                        canonical=text, for_whom="owner",
+                        context=text, force=_redo)
+                    if _status in ("match", "uncertain"):
+                        _fact = _ledgermod.stash_fact(
+                            _entry, uncertain=(_status == "uncertain"))
+                        if _fact:
+                            prompt = _fact + "\n\n" + prompt
+                except Exception:
+                    pass
             # No max_tokens cap here: the tier's full output
             # reserve applies, and a long answer that still hits
             # it is finished by the runner's continuation loop
@@ -1674,6 +1805,19 @@ def chat_turn(text, paths=None, owner_rec=None, attachments=None,
             if g.get("truncated") and not g.get("ran_out_of_room"):
                 reply_text += ("\nThe reply hit the output limit and "
                                "may be incomplete.")
+            # Message delivery (V40.10): settle the messages
+            # shown in this turn's prompt against the final
+            # reply — said it means delivered (once-only,
+            # ledgered); a plain refusal to pass it on means
+            # declined, with the reason from the reply itself;
+            # anything else stays waiting.
+            try:
+                from tools import message_delivery as _mdmod
+                _mdmod.settle_after_reply(
+                    reply_text, _delivery_shown,
+                    base=_tree_base(paths))
+            except Exception:
+                pass
         elif g.get("stopped"):
             # Stopped, not failed: the partial reply is thrown
             # away, nothing is faked, and the owner just talks
@@ -1823,6 +1967,23 @@ def chat_turn(text, paths=None, owner_rec=None, attachments=None,
             from tools import dialogue_state as _dsmod
             _dsmod.record_talk_turn(
                 text, reply_text, base=_tree_base(paths))
+        except Exception:
+            pass
+        # Action ledger (V40.10): the same proof — a real model
+        # answer is one thing Wren did, so the already-did-it
+        # door can match a repeat of the same ask later. One
+        # record per reply; the request text is the context, so
+        # it matches the do-channel writer's context for the
+        # same ask. Rule-only and stopped replies record
+        # nothing — Wren did not answer.
+        try:
+            from tools import action_ledger as _ledgermod
+            _ledgermod.record(
+                base=_tree_base(paths), action="talk reply",
+                canonical=reply_text, said=reply_text, did="spoke",
+                for_whom="owner" if _speaker == "owner"
+                else (_trust_speaker or "room"),
+                context=text, source="asked", outcome="ok")
         except Exception:
             pass
     return {"ok": True, "reply": reply_text, "rule_only": rule_only,

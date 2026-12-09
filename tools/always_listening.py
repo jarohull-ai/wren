@@ -80,6 +80,7 @@ text lines from "the screen".
 
 import array
 import json
+import queue
 import re
 import sys
 import threading
@@ -104,6 +105,28 @@ QUIET_TURNS_BEFORE_NATTER = 3
 EXCHANGE_WINDOW_SECONDS = 60.0
 # Dead captures in a row before the loop stops itself, naming it.
 MAX_CAPTURE_FAILURES = 5
+# A turn this short (words) streams its reply in "auto" mode —
+# sentences as they arrive, while the brain is still thinking.
+# A longer turn is the deep/complex case: the reply is thought
+# through whole first. "on" always streams, "off" never does.
+STREAM_AUTO_MAX_WORDS = 40
+# The echo window: only what Wren said this recently can be
+# its own voice feeding back into the microphone. Older speech
+# is not echo — it is the owner quoting Wren back, and it must
+# be answered, not skipped.
+ECHO_WINDOW_SECONDS = 30.0
+ECHO_WINDOW_SENTENCES = 8
+
+# "Give me a sec" (V40.10, human-like idea 7): when the brain
+# is slow and no sentence has arrived within this long, Wren
+# says so once, in plain words, instead of going silent. A
+# person says "hold on, let me think." One acknowledgment per
+# reply, only when slow — never a filler, never when the first
+# sentence is already on its way. The line is a plain system
+# acknowledgment (like "no brain is loaded"), not a brain
+# reply: it never enters the reply text or the record.
+ACK_SECONDS = 15.0
+ACK_LINE = "Give me a sec, I'm thinking."
 
 # A turn that is only this — said by the owner — turns the mode
 # off by voice. The button on the Chat tab is the other off-ramp.
@@ -239,15 +262,34 @@ def classify_turn_importance(text, addressee, is_owner=False,
     return "low", "not clearly meant for Wren"
 
 
+def _stream_for_turn(text, stream_mode):
+    """Should this turn's reply stream (sentences as they arrive)
+    or arrive whole? Pure: the switch mode + the turn's length.
+    "on" always streams, "off" never does, "auto" (the default)
+    streams a short turn and full-thinks a long one — a long turn
+    is the deep/complex case, whatever it is about."""
+    mode = (stream_mode or "auto").strip().lower()
+    if mode == "off":
+        return False
+    if mode == "on":
+        return True
+    words = len((text or "").split())
+    return words <= STREAM_AUTO_MAX_WORDS
+
+
 def decide(report, text, context):
     """Should Wren speak now? ``report`` is the hearing report,
     ``text`` the transcribed turn, ``context`` is {\"speaking\",
     \"silent\", \"importance\", \"is_owner\", \"addressee\"}.
-    Returns {\"speak\", \"interrupt\", \"reply_style\", \"reason\"}:
-    interrupt is \"none\", \"wait\" (low — answer after Wren
-    finishes), \"after_sentence\" (medium), or \"now\" (high and
-    critical); reply_style is \"normal\" or \"short\" (critical —
-    one short sentence, Wren is being cut off). Silent context
+    Returns {\"speak\", \"interrupt\", \"reply_style\", \"reason\",
+    \"stream\"}: interrupt is \"none\", \"wait\" (low — answer after
+    Wren finishes), \"after_sentence\" (medium), or \"now\" (high
+    and critical); reply_style is \"normal\" or \"short\" (critical
+    — one short sentence, Wren is being cut off); stream is True
+    when the reply should stream (sentences as they arrive) —
+    the stream_replies switch mode, from context
+    \"stream_mode\" (\"auto\" / \"on\" / \"off\", default \"auto\"),
+    plus the turn's length in auto mode. Silent context
     (a quiet room, no live conversation) raises the bar:
     only a turn clearly meant for Wren, or an urgent one, gets
     an answer. Non-silent context (talking with Wren already)
@@ -259,44 +301,51 @@ def decide(report, text, context):
     speaking = bool((context or {}).get("speaking"))
     silent = bool((context or {}).get("silent"))
     is_owner = bool((context or {}).get("is_owner"))
+    stream_mode = (context or {}).get("stream_mode", "auto")
     if addressee == "not for Wren":
         return {"speak": False, "interrupt": "none",
-                "reply_style": "normal",
+                "reply_style": "normal", "stream": False,
                 "reason": "not meant for Wren"}
     if speaking:
         if importance == "critical":
             return {"speak": True, "interrupt": "now",
                     "reply_style": "short",
+                    "stream": _stream_for_turn(text, stream_mode),
                     "reason": "the owner cut in — stop and answer short"}
         if importance == "high":
             return {"speak": True, "interrupt": "now",
                     "reply_style": "normal",
+                    "stream": _stream_for_turn(text, stream_mode),
                     "reason": "meant for Wren, while speaking — stop and answer"}
         if importance == "medium":
             return {"speak": True, "interrupt": "after_sentence",
                     "reply_style": "normal",
+                    "stream": _stream_for_turn(text, stream_mode),
                     "reason": "meant for Wren — finish this sentence, then answer"}
         return {"speak": False, "interrupt": "wait",
-                "reply_style": "normal",
+                "reply_style": "normal", "stream": False,
                 "reason": "not urgent — wait for Wren to finish speaking"}
     if addressee == "for Wren":
         return {"speak": True, "interrupt": "none",
                 "reply_style": "normal",
+                "stream": _stream_for_turn(text, stream_mode),
                 "reason": "meant for Wren"}
     if silent:
         if importance in ("high", "critical"):
             return {"speak": True, "interrupt": "none",
                     "reply_style": "normal",
+                    "stream": _stream_for_turn(text, stream_mode),
                     "reason": "urgent, even though it was not clearly meant for Wren"}
         return {"speak": False, "interrupt": "none",
-                "reply_style": "normal",
+                "reply_style": "normal", "stream": False,
                 "reason": "not clearly meant for Wren, and the room is quiet — staying silent"}
     if is_owner:
         return {"speak": True, "interrupt": "none",
                 "reply_style": "normal",
+                "stream": _stream_for_turn(text, stream_mode),
                 "reason": "the owner, in a live conversation"}
     return {"speak": False, "interrupt": "none",
-            "reply_style": "normal",
+            "reply_style": "normal", "stream": False,
             "reason": "not clearly meant for Wren"}
 
 
@@ -599,7 +648,8 @@ class AlwaysListeningLoop:
                  headphones=None, switches_path=None,
                  trust_base=None, loopback_listener=None,
                  voice_doors_fn=None, name_flow=None,
-                 mouth_fn=None,
+                 mouth_fn=None, reply_stream_fn=None,
+                 on_reply_complete=None,
                  turn_seconds=TURN_SECONDS, max_turns=None):
         self.session = session
         self._hear_fn = hear_fn
@@ -660,6 +710,53 @@ class AlwaysListeningLoop:
         self._speaking = False
         self._speak_thread = None
         self._last_spoken = ""
+        # The echo window (V40.10): the sentences Wren spoke
+        # recently, each with the time it was spoken. The echo
+        # check compares what was heard against THESE — one
+        # sentence at a time — not the whole reply: a long
+        # reply's early sentences are not echo once Wren has
+        # moved on, and the owner quoting Wren back minutes
+        # later is a turn to answer, never an echo to skip.
+        self._spoken_window = []
+        # reply_stream_fn, when given, streams a reply:
+        # reply_stream_fn(prompt, on_sentence, job_id) calls
+        # on_sentence(sentence, job_id) per complete sentence
+        # and returns the merged-text result dict. None means
+        # the loop streams nothing — the think worker calls
+        # _reply_fn and speaks the whole reply. on_reply_complete,
+        # when given, is called once per finished reply with the
+        # result dict (the record hook: one ledger entry per
+        # reply, exactly once).
+        self._reply_stream_fn = reply_stream_fn
+        self._on_reply_complete = on_reply_complete
+        # Three threads (V40.10 — the deaf-while-thinking fix):
+        # the hear thread (run()) keeps hearing while the brain
+        # thinks; the think worker runs the brain call; the speak
+        # worker speaks from a queue. The think queue holds
+        # reply jobs, the speak queue holds brain replies, and
+        # the control queue holds barge-in control replies
+        # (binding confirmations, door replies) that must land
+        # now. A job id names one reply: a newer job cancels the
+        # old one's remaining sentences, so a cancelled job's
+        # words never reach the speaker.
+        self._think_queue = queue.Queue()
+        self._speak_queue = queue.Queue()
+        self._speak_control = queue.Queue()
+        self._think_thread = None
+        self._speak_worker_thread = None
+        self._workers_stop = threading.Event()
+        self._job_counter = 0
+        # Job currency (V40.10): a job is cancelled ONLY by an
+        # explicit interruption — never by a newer job arriving.
+        # Two turns heard in quick succession are both answered,
+        # in order; only a "now"/"after_sentence" turn cancels
+        # the reply in progress. _cancelled_jobs holds the ids
+        # of cancelled jobs; _think_job_id / _speak_job_id are
+        # the jobs the workers are on right now.
+        self._cancelled_jobs = set()
+        self._think_job_id = None
+        self._speak_job_id = None
+        self._think_busy = False
         self._last_exchange = None  # monotonic time of the last
         # exchange with Wren (a turn meant for Wren, or a reply
         # Wren spoke) — past the exchange window the room is
@@ -740,34 +837,423 @@ class AlwaysListeningLoop:
             pass
 
     def _speak(self, text):
-        """Speak in a background thread; the loop keeps hearing
-        while Wren talks, so an interruption can cut in."""
+        """Speak a brain reply: enqueue it on the speak queue.
+        All speech is serialised through the one speak worker —
+        a second _speak can never talk over the first. The loop
+        keeps hearing while Wren talks, so an interruption can
+        cut in. The echo window records the reply's sentences
+        as they are spoken, one at a time (see _note_spoken)."""
         if self._speak_fn is None or not (text or "").strip():
             return
+        self._ensure_workers()
         self._last_spoken = text
         self._last_exchange = time.monotonic()
-        self._speaking = True
-
-        def _run():
-            try:
-                self._speak_fn(text)
-            except Exception:
-                pass
-            finally:
-                self._speaking = False
-
-        thread = threading.Thread(target=_run, daemon=True)
-        self._speak_thread = thread
-        thread.start()
+        self._speak_queue.put((text, None, None))
 
     def _speak_and_wait(self, text, timeout=30.0):
-        """Speak, then wait for it to finish (used for the
-        binding confirmation and the stop reply, so the words
-        land before the loop moves on)."""
-        self._speak(text)
-        thread = self._speak_thread
-        if thread is not None:
-            thread.join(timeout=timeout)
+        """Speak a control reply (binding confirmation, door
+        reply, proactive command), then wait for it to finish,
+        so the words land before the loop moves on. Control
+        replies ride the barge-in queue: they jump ahead of a
+        brain reply still speaking, and the current speech is
+        stopped first, so the confirmation is heard now, not
+        after a long answer."""
+        if self._speak_fn is None or not (text or "").strip():
+            return
+        self._ensure_workers()
+        self._last_spoken = text
+        self._last_exchange = time.monotonic()
+        done = threading.Event()
+        self._speak_control.put((text, None, done))
+        self._stop_speaking()
+        done.wait(timeout=timeout)
+
+    # -- three threads (V40.10) ------------------------------------
+
+    def _ensure_workers(self):
+        """Start the think worker and the speak worker, once.
+        They are daemon threads: they die with the process, and
+        run() stops them cleanly in its finally block. Safe to
+        call from any thread, any number of times — a direct
+        _handle_turn call starts them too, so the reply still
+        lands without run()."""
+        if self._workers_stop.is_set():
+            self._workers_stop.clear()
+        if self._think_thread is None or not self._think_thread.is_alive():
+            self._think_thread = threading.Thread(
+                target=self._think_worker, daemon=True)
+            self._think_thread.start()
+        if self._speak_worker_thread is None \
+                or not self._speak_worker_thread.is_alive():
+            self._speak_worker_thread = threading.Thread(
+                target=self._speak_worker, daemon=True)
+            self._speak_worker_thread.start()
+            # _speak_thread is the speak worker, for the tests'
+            # _wait_spoken (it joins it): the worker is
+            # long-lived, so the join times out and the wait
+            # below is the real one.
+            self._speak_thread = self._speak_worker_thread
+
+    def _stop_workers(self):
+        """Ask the workers to finish what they are doing and
+        stop. The speak worker finishes the item it is on; the
+        think worker finishes the job it is on. Never blocks
+        long — the threads are daemons."""
+        self._workers_stop.set()
+
+    def _new_job_id(self):
+        """A fresh job id for one reply. A newer job never
+        cancels an older one — only an explicit interruption
+        does (see _cancel_current_job)."""
+        self._job_counter += 1
+        return "job-%d" % self._job_counter
+
+    def _job_is_current(self, job_id):
+        """True when this job is still live. A job with no id
+        (a control reply) is always current; a job is stale
+        only when it was explicitly cancelled."""
+        if job_id is None:
+            return True
+        return job_id not in self._cancelled_jobs
+
+    def _cancel_current_job(self, stop_speech=True):
+        """Cancel the reply in progress: the job the think
+        worker is on and the job the speak worker is on both
+        go on the cancelled list — their remaining sentences
+        are dropped, never spoken. stop_speech True also stops
+        the current speech at once. Queued jobs behind them
+        are NOT cancelled: they are turns the owner asked, and
+        they are answered in order."""
+        if self._think_job_id is not None:
+            self._cancelled_jobs.add(self._think_job_id)
+        if self._speak_job_id is not None:
+            self._cancelled_jobs.add(self._speak_job_id)
+        if stop_speech:
+            self._stop_speaking()
+
+    def _note_spoken(self, sentence):
+        """One sentence Wren said (or is about to say): into
+        the echo window, with the time. The window holds the
+        last few sentences for the last few seconds — only
+        those can be Wren's own voice feeding back into the
+        microphone. Called when a sentence is queued for
+        speech AND when it is spoken, so the window is right
+        whether the next turn is heard at once or minutes
+        later; a repeat of the last sentence only refreshes
+        its time, never pushes older sentences out."""
+        try:
+            now = time.monotonic()
+            if not (sentence or "").strip():
+                return
+            if self._spoken_window \
+                    and self._spoken_window[-1][0] == sentence:
+                self._spoken_window[-1] = (sentence, now)
+                return
+            self._spoken_window.append((sentence, now))
+            self._spoken_window = [
+                (s, t) for (s, t) in self._spoken_window
+                if now - t <= ECHO_WINDOW_SECONDS
+            ][-ECHO_WINDOW_SENTENCES:]
+            self._last_spoken = sentence
+            self._last_exchange = now
+        except Exception:
+            pass
+
+    def _echo_in_window(self, heard_text):
+        """True when what was heard is Wren's own voice feeding
+        back: it matches a sentence in the echo window (the
+        per-sentence echo check — the whole reply is never the
+        unit). Never raises."""
+        try:
+            from tools import voice as voicemod
+            for sentence, _when in list(self._spoken_window):
+                if voicemod.echo_detected(sentence, heard_text):
+                    return True
+            # Fall back to the whole last reply only when the
+            # window is empty (nothing spoken yet this session
+            # is impossible — the window is filled on speak —
+            # but a direct _last_spoken set by an older caller
+            # still counts).
+            if not self._spoken_window and self._last_spoken:
+                return voicemod.echo_detected(
+                    self._last_spoken, heard_text)
+            return False
+        except Exception:
+            return False
+
+    def _speak_worker(self):
+        """The speak thread: one item at a time, in order.
+        Control (barge-in) items are always taken first. An
+        item whose job is stale is dropped, never spoken. The
+        item's done event, when given, is set when the speech
+        finishes (or is dropped) — that is what _speak_and_wait
+        waits on. Never raises."""
+        while not self._workers_stop.is_set():
+            item = None
+            try:
+                item = self._speak_control.get_nowait()
+            except queue.Empty:
+                pass
+            if item is None:
+                try:
+                    item = self._speak_queue.get(timeout=0.25)
+                except queue.Empty:
+                    continue
+                except Exception:
+                    continue
+            try:
+                text, job_id, done = item
+            except Exception:
+                continue
+            if not self._job_is_current(job_id):
+                if done is not None:
+                    try:
+                        done.set()
+                    except Exception:
+                        pass
+                continue
+            if not (text or "").strip():
+                if done is not None:
+                    try:
+                        done.set()
+                    except Exception:
+                        pass
+                continue
+            self._speaking = True
+            self._speak_job_id = job_id
+            try:
+                if self._speak_fn is not None:
+                    try:
+                        self._speak_fn(text)
+                    except Exception:
+                        pass
+                # The echo window is per sentence: a whole
+                # reply is split here, so a long reply's early
+                # sentences leave the window while Wren is
+                # still speaking the later ones.
+                try:
+                    from tools import voice as voicemod
+                    for sentence in voicemod.split_sentences(text):
+                        self._note_spoken(sentence)
+                except Exception:
+                    self._note_spoken(text)
+            finally:
+                self._speaking = False
+                self._speak_job_id = None
+                if done is not None:
+                    try:
+                        done.set()
+                    except Exception:
+                        pass
+
+    def _think_worker(self):
+        """The think thread: one reply job at a time. The brain
+        call runs here — never on the hear thread — so the loop
+        keeps hearing while Wren thinks (the deaf-while-thinking
+        fix). A job whose id is stale when it is taken is
+        skipped. A streamed job (decision stream + a
+        reply_stream_fn) hands sentences to the speak queue as
+        they arrive; a plain job calls _reply_fn and speaks the
+        whole reply. When the reply is done, the record hook
+        fires exactly once (on_reply_complete) and the turn is
+        counted. Never raises."""
+        while not self._workers_stop.is_set():
+            try:
+                job = self._think_queue.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            except Exception:
+                continue
+            try:
+                self._run_think_job(job)
+            except Exception:
+                pass
+
+    def _run_think_job(self, job):
+        """One reply job, on the think worker. ``job`` carries
+        the prompt, the decision, the display name, the speaker,
+        the summary, and the job id. Returns nothing — the
+        reply is logged, displayed, spoken, counted, and
+        recorded here."""
+        job_id = job.get("job_id")
+        if not self._job_is_current(job_id):
+            return
+        prompt = job.get("prompt") or ""
+        decision = job.get("decision") or {}
+        summary = job.get("summary") or {}
+        self._think_busy = True
+        self._think_job_id = job_id
+        try:
+            reply = ""
+            result = None
+            if decision.get("stream") and self._reply_stream_fn is not None:
+                # Streaming: sentences reach the speak queue as
+                # they arrive, while the brain is still thinking.
+                # "Give me a sec" (V40.10, human-like idea 7):
+                # when the brain is slow and no sentence has
+                # arrived within ACK_SECONDS, Wren says so
+                # once, in plain words — a person says "hold
+                # on, let me think" instead of going silent.
+                # One acknowledgment per reply, only when slow;
+                # never a filler, never when the first sentence
+                # is already on its way. The acknowledgment is
+                # a plain system line (like "no brain is
+                # loaded"), not a brain reply — it never enters
+                # the reply text or the record, and it goes in
+                # the echo window so Wren does not hear itself
+                # and treat it as the owner speaking.
+                sentences = []
+                _first = {"at": None, "acked": False}
+                _started = time.time()
+
+                def _on_sentence(sentence, sent_job):
+                    if not self._job_is_current(sent_job):
+                        return
+                    if not (sentence or "").strip():
+                        return
+                    if _first["at"] is None:
+                        _first["at"] = time.time()
+                    sentences.append(sentence)
+                    # Into the echo window now (queued for
+                    # speech), not only when spoken — a turn
+                    # heard at once still matches.
+                    self._note_spoken(sentence)
+                    self._speak_queue.put(
+                        (sentence, sent_job, None))
+
+                def _run_stream():
+                    try:
+                        _first["result"] = self._reply_stream_fn(
+                            prompt, _on_sentence, job_id)
+                    except Exception as exc:
+                        _first["result"] = {
+                            "ok": False,
+                            "error": ("The brain could not answer "
+                                      "that (%s)."
+                                      % exc.__class__.__name__)}
+                _thread = threading.Thread(
+                    target=_run_stream, daemon=True)
+                _thread.start()
+                while _thread.is_alive():
+                    _thread.join(timeout=0.5)
+                    if _first["at"] is None \
+                            and not _first["acked"] \
+                            and time.time() - _started >= \
+                            ACK_SECONDS \
+                            and self._job_is_current(job_id):
+                        _first["acked"] = True
+                        self._note_spoken(ACK_LINE)
+                        self._speak_queue.put(
+                            (ACK_LINE, job_id, None))
+                _thread.join(timeout=1.0)
+                result = _first.get("result")
+                if isinstance(result, dict) and result.get("ok"):
+                    reply = result.get("text") or " ".join(sentences)
+                elif isinstance(result, dict):
+                    reply = ""
+                else:
+                    reply = ""
+                if not reply and sentences:
+                    reply = " ".join(sentences)
+            else:
+                # Whole reply: the brain thinks it through,
+                # then the reply is spoken in one piece. The
+                # same "give me a sec" acknowledgment applies
+                # when the whole reply is slow.
+                _started = time.time()
+                _done = {"reply": None, "acked": False}
+
+                def _run_whole():
+                    try:
+                        _done["reply"] = self._reply_fn(prompt)
+                    except Exception as exc:
+                        _done["reply"] = (
+                            "The brain could not answer that "
+                            "(%s)." % exc.__class__.__name__)
+
+                _thread = threading.Thread(
+                    target=_run_whole, daemon=True)
+                _thread.start()
+                while _thread.is_alive():
+                    _thread.join(timeout=0.5)
+                    if not _done["acked"] \
+                            and time.time() - _started >= \
+                            ACK_SECONDS \
+                            and self._job_is_current(job_id):
+                        _done["acked"] = True
+                        self._note_spoken(ACK_LINE)
+                        self._speak_queue.put(
+                            (ACK_LINE, job_id, None))
+                _thread.join(timeout=1.0)
+                reply = (_done.get("reply") or "").strip()
+                result = {"ok": bool(reply), "text": reply,
+                          "streamed": False}
+            if not self._job_is_current(job_id):
+                return
+            reply = (reply or "").strip()
+            if not reply:
+                return
+            summary["turns_answered"] = \
+                summary.get("turns_answered", 0) + 1
+            self._log_turn("helper", reply)
+            self._display("Wren", reply)
+            if decision.get("stream") and self._reply_stream_fn is not None:
+                # Streamed sentences are already on the speak
+                # queue (and in the echo window); the merged
+                # text is the record, not a second speaking.
+                pass
+            else:
+                # Into the echo window now (queued for speech),
+                # sentence by sentence, so a turn heard at once
+                # still matches — the old _speak set _last_spoken
+                # at enqueue time too.
+                try:
+                    from tools import voice as voicemod
+                    for sentence in voicemod.split_sentences(reply):
+                        self._note_spoken(sentence)
+                except Exception:
+                    self._note_spoken(reply)
+                self._speak_queue.put((reply, job_id, None))
+            # The record hook, exactly once per reply: what was
+            # said, how, and whether it was interrupted.
+            if self._on_reply_complete is not None:
+                try:
+                    self._on_reply_complete({
+                        "text": reply,
+                        "job_id": job_id,
+                        "streamed": bool(
+                            decision.get("stream")
+                            and self._reply_stream_fn is not None),
+                        "interrupted": not self._job_is_current(job_id),
+                        "result": result,
+                    })
+                except Exception:
+                    pass
+        finally:
+            self._think_busy = False
+            self._think_job_id = None
+
+    def _wait_idle(self, timeout=2.0):
+        """Wait until the think queue is empty, no think job is
+        running, the speak queues are empty, and nothing is
+        being spoken — the loop is idle. Returns True when idle
+        within the timeout, False otherwise. For the tests'
+        _wait_spoken: the reply lands only after the think
+        worker and the speak worker have both run."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while time.monotonic() < deadline:
+            if (self._think_queue.empty()
+                    and not self._think_busy
+                    and self._speak_queue.empty()
+                    and self._speak_control.empty()
+                    and not self._speaking):
+                return True
+            time.sleep(0.05)
+        return (self._think_queue.empty()
+                and not self._think_busy
+                and self._speak_queue.empty()
+                and self._speak_control.empty()
+                and not self._speaking)
 
     def name_for_label(self, label):
         """The told name bound to a session voice label this
@@ -862,14 +1348,11 @@ class AlwaysListeningLoop:
         # The echo net: Wren hearing its own reply back through
         # the speakers is not a person speaking. Skipped — never
         # answered, never logged as a person turn, never filed.
-        if self._last_spoken:
-            try:
-                from tools import voice as voicemod
-                if voicemod.echo_detected(self._last_spoken, text):
-                    summary["echoes_skipped"] += 1
-                    return None
-            except Exception:
-                pass
+        # The check is per sentence against the echo window
+        # (what Wren said recently), never the whole reply.
+        if self._echo_in_window(text):
+            summary["echoes_skipped"] += 1
+            return None
         # TV sound is not room talk: never answered, never
         # logged, never filed.
         if (report or {}).get("direction") == "tv":
@@ -1153,21 +1636,37 @@ class AlwaysListeningLoop:
             self._display("Wren", door_reply)
             self._speak_and_wait(door_reply)
             return None
-        # Decide, then reply.
+        # Decide, then reply. The reply itself runs on the think
+        # worker, never here — the hear thread keeps hearing
+        # while the brain thinks (the deaf-while-thinking fix).
+        # This turn only decides and enqueues the job.
         importance, _why = classify_turn_importance(
             text, addressee, is_owner=is_owner,
             speaking=self._speaking)
+        try:
+            stream_mode = self._read_switches().get(
+                "stream_replies", "auto")
+        except Exception:
+            stream_mode = "auto"
         decision = decide(report, text, {
             "speaking": self._speaking,
             "silent": self._is_silent(),
             "importance": importance,
             "is_owner": is_owner,
             "addressee": addressee,
+            "stream_mode": stream_mode,
         })
         if not decision.get("speak"):
             return None
         if decision.get("interrupt") in ("now", "after_sentence"):
-            self._stop_speaking()
+            # Stop the current speech and cancel the reply in
+            # progress; the new job takes over. The speaker
+            # stops between sentences (the engine decides the
+            # granularity — Piper between PCM blocks, SAPI at
+            # once, pyttsx3 between sentences); the grade's
+            # real difference is the reply style (short for
+            # "now", normal for "after_sentence").
+            self._cancel_current_job(stop_speech=True)
         display_name = ("the owner" if is_owner else
                         name if name else
                         "someone in the room whose name isn't known yet")
@@ -1178,23 +1677,26 @@ class AlwaysListeningLoop:
             "reply_style": decision.get("reply_style") or "normal",
             "pc_lines": self._pc_lines_for_prompt(watch_mode),
         })
-        try:
-            reply = self._reply_fn(prompt)
-        except Exception as exc:
-            reply = ("The brain could not answer that "
-                     "(%s)." % exc.__class__.__name__)
-        reply = (reply or "").strip()
-        if not reply:
-            return None
-        summary["turns_answered"] += 1
-        self._log_turn("helper", reply)
-        self._display("Wren", reply)
-        self._speak(reply)
+        self._ensure_workers()
+        self._think_queue.put({
+            "prompt": prompt,
+            "decision": decision,
+            "display_name": display_name,
+            "speaker": speaker,
+            "summary": summary,
+            "job_id": self._new_job_id(),
+        })
         return None
 
     def run(self, max_turns=None):
         """Hear turns until stopped, the gates kill it, or
-        max_turns is reached. Returns the summary dict."""
+        max_turns is reached. Returns the summary dict. Three
+        threads: this hear thread keeps hearing while the brain
+        thinks (the think worker) and Wren speaks (the speak
+        worker). Before returning, the think queue is drained —
+        the reply in progress finishes, so the summary's
+        turns_answered counts it — bounded, so a slow brain
+        never wedges the return."""
         summary = {"stopped_reason": "", "turns_heard": 0,
                    "turns_logged": 0, "turns_answered": 0,
                    "facts_stored": 0, "echoes_skipped": 0,
@@ -1203,6 +1705,7 @@ class AlwaysListeningLoop:
         if self.session is None:
             summary["stopped_reason"] = "no hearing session"
             return summary
+        self._ensure_workers()
         turns = 0
         failures = 0
         limit = max_turns if max_turns is not None else self._max_turns
@@ -1293,11 +1796,20 @@ class AlwaysListeningLoop:
                     summary["stopped_reason"] = "stopped by voice"
                     break
         finally:
+            # The reply in progress finishes before the summary
+            # is returned, so turns_answered counts it — bounded
+            # (a slow brain never wedges the return), and a stop
+            # still ends the speech at once.
+            try:
+                self._wait_idle(timeout=120.0)
+            except Exception:
+                pass
             try:
                 from tools import loopback_listen as lblmod
                 lblmod.unregister_live(self._loopback)
             except Exception:
                 pass
+            self._stop_workers()
             self._stop_speaking()
         return summary
 

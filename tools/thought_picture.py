@@ -435,8 +435,10 @@ def maybe_draw_for_release(thought, switches=None, base=None,
     """Proactive showing: a thought raised at a real pause
     MAY carry a picture — only when Wren really wants to
     show it. The rules, in code:
-    - only a notebook wonder (source "notebook") — a
-      thought from anywhere else is words only;
+    - only a notebook wonder (source "notebook") or a thought
+      carrying a "feeling" (V40.10, Gate 5 — a thought Wren
+      wants to express a feeling about, not only a vivid
+      wonder) — a thought from anywhere else is words only;
     - only when it is vivid (a place, a thing, a scene);
     - only when every hard gate holds (see gate);
     - at most one picture per pause: the release path
@@ -447,7 +449,9 @@ def maybe_draw_for_release(thought, switches=None, base=None,
     never an announcement). Never raises."""
     try:
         thought = thought or {}
-        if (thought.get("source") or "") != "notebook":
+        source = (thought.get("source") or "")
+        feeling = (thought.get("feeling") or "").strip()
+        if source != "notebook" and not feeling:
             return None
         text = (thought.get("text") or "").strip()
         topic = (thought.get("topic") or "").strip()

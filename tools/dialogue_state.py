@@ -392,8 +392,22 @@ def record_action(text, reply=None, base=None, path=None):
         state["last_action"] = {"text": (text or "").strip(),
                                 "reply": reply or ""}
         sit = _clean_situation(state.get("situation"))
-        sit["what"] = " ".join((text or "").split()) \
+        # A message-store turn ("Tell Violet that dinner is
+        # at 7.") must NEVER land in "what" with its words:
+        # "what" rides in every later prompt, so the next
+        # person to arrive would read someone else's message
+        # in "What is going on:". The redacted form names the
+        # recipient only ("Left a message for Violet.").
+        _what = " ".join((text or "").split()) \
             [:_SITUATION_SCALAR_MAX]
+        try:
+            from tools import message_delivery as _mdmod
+            _redacted = _mdmod.redacted_situation_text(text)
+            if _redacted:
+                _what = _redacted
+        except Exception:
+            pass
+        sit["what"] = _what
         if (reply or "").strip():
             sit["just_happened"] = " ".join(
                 str(reply).split())[:_SITUATION_SCALAR_MAX]

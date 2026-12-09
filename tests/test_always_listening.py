@@ -28,8 +28,14 @@ from tools.speaker import TalkerTracker
 # --- helpers -------------------------------------------------------
 
 def _wait_spoken(loop):
-    """The loop speaks in a background thread: wait for the last
-    spoken text to land before asserting on it."""
+    """The loop speaks through worker threads: wait for the
+    think worker and the speak worker to finish (the reply
+    lands) before asserting on it. Falls back to joining the
+    speak thread for a loop without the idle wait."""
+    wait = getattr(loop, "_wait_idle", None)
+    if callable(wait):
+        wait(timeout=5.0)
+        return
     thread = getattr(loop, "_speak_thread", None)
     if thread is not None:
         thread.join(timeout=2.0)
@@ -202,6 +208,36 @@ def test_decide_graded_interruption_while_speaking():
     assert critical["speak"] is True
     assert critical["interrupt"] == "now"
     assert critical["reply_style"] == "short"
+
+
+def test_decide_stream_field_when_to_stream():
+    # V40.10: decide() gains "stream". "on" always streams,
+    # "off" never does, "auto" (the default) streams a short
+    # turn and full-thinks a long one. A turn that is not
+    # answered never streams.
+    report = _report(addressee="for Wren")
+    short_ctx = {"speaking": False, "silent": False,
+                 "importance": "high", "is_owner": True,
+                 "addressee": "for Wren"}
+    assert almod.decide(report, "Wren, what time is it?",
+                        dict(short_ctx, stream_mode="auto"))["stream"] is True
+    assert almod.decide(report, "Wren, what time is it?",
+                        dict(short_ctx, stream_mode="on"))["stream"] is True
+    assert almod.decide(report, "Wren, what time is it?",
+                        dict(short_ctx, stream_mode="off"))["stream"] is False
+    long_text = "Wren, " + "tell me about the history of the Roman Empire in great detail " * 6
+    assert almod.decide(report, long_text,
+                        dict(short_ctx, stream_mode="auto"))["stream"] is False
+    assert almod.decide(report, long_text,
+                        dict(short_ctx, stream_mode="on"))["stream"] is True
+    not_for_wren = almod.decide(_report(addressee="not for Wren"),
+                                "Wren, what time is it?",
+                                {"speaking": False, "silent": False,
+                                 "importance": "high", "is_owner": True,
+                                 "addressee": "not for Wren",
+                                 "stream_mode": "on"})
+    assert not_for_wren["speak"] is False
+    assert not_for_wren["stream"] is False
 
 
 def test_classify_turn_importance_grades():
@@ -850,8 +886,24 @@ def test_loop_skips_its_own_echo(tmp_path):
         _report(addressee="for Wren")])
     history = []
     spoken = []
+    calls = {"n": 0}
+
+    def _hear():
+        # Production timing: the echo arrives after Wren spoke
+        # (the mic hears Wren's voice while Wren is speaking),
+        # so the second turn is only heard once the first
+        # reply has landed — otherwise the test races the
+        # think worker and the echo has nothing to match yet.
+        calls["n"] += 1
+        if calls["n"] == 2:
+            import time
+            deadline = time.time() + 5
+            while not spoken and time.time() < deadline:
+                time.sleep(0.05)
+        return (_streams(), None, "")
+
     loop = _make_loop(
-        session, lambda: (_streams(), None, ""),
+        session, _hear,
         ["What do you think of blueberry bread?",
          "I love blueberry bread"],
         replies=["I love blueberry bread."],
@@ -1064,6 +1116,311 @@ def test_loop_grades_interruption_while_speaking(tmp_path):
     _wait_spoken(loop)
     assert stop_calls == ["stop"]
     assert len(spoken) == 1
+
+
+def test_loop_hears_while_brain_thinks(tmp_path):
+    # V40.10 (the deaf-while-thinking fix): the hear thread
+    # keeps hearing while the brain thinks. The brain takes 2
+    # seconds on the first turn; the second turn is heard
+    # during those 2 seconds, not after.
+    import threading
+    import time
+    session = _FakeSession([
+        _report(addressee="for Wren", is_owner=True),
+        _report(addressee="for Wren", is_owner=True)])
+    heard_at = []
+    reply_started = []
+    reply_finished = []
+
+    def _hear():
+        heard_at.append(time.monotonic())
+        return (_streams(), None, "")
+
+    def _reply(prompt):
+        reply_started.append(time.monotonic())
+        time.sleep(2.0)
+        reply_finished.append(time.monotonic())
+        return "Heard you."
+
+    spoken = []
+    loop = almod.AlwaysListeningLoop(
+        session, _hear,
+        transcribe_fn=lambda samples: (
+            "Wren, tell me a joke", ""),
+        reply_fn=_reply,
+        speak_fn=lambda text: spoken.append(text),
+        stop_speak_fn=lambda: None,
+        history_fn=lambda speaker, text: None,
+        mark_processed_fn=lambda speaker, text: None,
+        open_loops_fn=lambda: [],
+        switches_path=_switches_file(tmp_path),
+        trust_base=tmp_path)
+    summary = loop.run(max_turns=2)
+    _wait_spoken(loop)
+    assert summary["turns_heard"] == 2
+    assert summary["turns_answered"] == 2
+    assert len(spoken) == 2
+    # The second turn was heard before the first reply
+    # finished: the loop did not go deaf while thinking.
+    assert len(heard_at) == 2
+    assert heard_at[1] < reply_finished[0]
+
+
+def test_loop_streams_reply_via_reply_stream_fn(tmp_path):
+    # V40.10: with a reply_stream_fn and a stream decision, the
+    # sentences reach the speaker as they arrive, in order,
+    # and the merged text is the logged reply.
+    session = _FakeSession([_report(addressee="for Wren",
+                                    is_owner=True)])
+    spoken = []
+    history = []
+
+    def _stream(prompt, on_sentence, job_id):
+        on_sentence("Hello world.", job_id)
+        on_sentence("How are you today?", job_id)
+        return {"ok": True,
+                "text": "Hello world. How are you today?",
+                "streamed": True}
+
+    loop = almod.AlwaysListeningLoop(
+        session, lambda: (_streams(), None, ""),
+        transcribe_fn=lambda samples: ("Wren, say hello.", ""),
+        reply_fn=lambda prompt: "unused",
+        reply_stream_fn=_stream,
+        speak_fn=lambda text: spoken.append(text),
+        stop_speak_fn=lambda: None,
+        history_fn=lambda speaker, text: history.append(
+            (speaker, text)),
+        mark_processed_fn=lambda speaker, text: None,
+        open_loops_fn=lambda: [],
+        switches_path=_switches_file(tmp_path),
+        trust_base=tmp_path)
+    summary = loop.run(max_turns=1)
+    _wait_spoken(loop)
+    assert summary["turns_answered"] == 1
+    assert spoken == ["Hello world.", "How are you today?"]
+    assert ("helper", "Hello world. How are you today?") in history
+
+
+def test_loop_reply_complete_hook_fires_once_per_reply(tmp_path):
+    # V40.10: on_reply_complete fires exactly once per reply —
+    # streamed or whole — with the merged text, the stream flag,
+    # and the interruption flag. The action ledger is wired to
+    # this hook (one record per reply), so a double fire would
+    # double-record.
+    session = _FakeSession([_report(addressee="for Wren",
+                                    is_owner=True),
+                            _report(addressee="for Wren",
+                                    is_owner=True)])
+    spoken = []
+    records = []
+
+    def _stream(prompt, on_sentence, job_id):
+        on_sentence("Hello world.", job_id)
+        on_sentence("How are you today?", job_id)
+        return {"ok": True,
+                "text": "Hello world. How are you today?",
+                "streamed": True}
+
+    loop = almod.AlwaysListeningLoop(
+        session, lambda: (_streams(), None, ""),
+        transcribe_fn=lambda samples: ("Wren, say hello.", ""),
+        reply_fn=lambda prompt: "The whole reply.",
+        reply_stream_fn=_stream,
+        on_reply_complete=lambda info: records.append(info),
+        speak_fn=lambda text: spoken.append(text),
+        stop_speak_fn=lambda: None,
+        history_fn=lambda speaker, text: None,
+        mark_processed_fn=lambda speaker, text: None,
+        open_loops_fn=lambda: [],
+        switches_path=_switches_file(tmp_path, stream_replies="on"),
+        trust_base=tmp_path)
+    summary = loop.run(max_turns=2)
+    _wait_spoken(loop)
+    assert summary["turns_answered"] == 2
+    # One record per reply, no more: the first turn streamed,
+    # the second turn (the same short text, heard again) also
+    # streamed — both recorded once each.
+    assert len(records) == 2
+    assert records[0]["text"] == "Hello world. How are you today?"
+    assert records[0]["streamed"] is True
+    assert records[0]["interrupted"] is False
+    assert records[1]["streamed"] is True
+
+
+def test_loop_slow_brain_says_give_me_a_sec_once(tmp_path, monkeypatch):
+    # V40.10, human-like idea 7: when the brain is slow and
+    # no sentence has arrived, Wren says "give me a sec, I'm
+    # thinking" ONCE, in plain words — a person says "hold
+    # on, let me think" instead of going silent. The
+    # acknowledgment is a system line, not a brain reply: it
+    # never enters the reply text or the record. A fast brain
+    # says nothing extra.
+    import time
+    monkeypatch.setattr(almod, "ACK_SECONDS", 0.2)
+    session = _FakeSession([_report(addressee="for Wren",
+                                    is_owner=True)])
+    spoken = []
+    history = []
+
+    def _slow_stream(prompt, on_sentence, job_id):
+        time.sleep(0.6)
+        on_sentence("Hello world.", job_id)
+        return {"ok": True, "text": "Hello world.",
+                "streamed": True}
+
+    loop = almod.AlwaysListeningLoop(
+        session, lambda: (_streams(), None, ""),
+        transcribe_fn=lambda samples: ("Wren, say hello.", ""),
+        reply_fn=lambda prompt: "unused",
+        reply_stream_fn=_slow_stream,
+        speak_fn=lambda text: spoken.append(text),
+        stop_speak_fn=lambda: None,
+        history_fn=lambda speaker, text: history.append(
+            (speaker, text)),
+        mark_processed_fn=lambda speaker, text: None,
+        open_loops_fn=lambda: [],
+        switches_path=_switches_file(tmp_path, stream_replies="on"),
+        trust_base=tmp_path)
+    summary = loop.run(max_turns=1)
+    _wait_spoken(loop)
+    assert summary["turns_answered"] == 1
+    # The acknowledgment comes first, once, then the real
+    # sentence — and the record holds only the real reply.
+    assert spoken[0] == almod.ACK_LINE
+    assert spoken[1] == "Hello world."
+    assert spoken.count(almod.ACK_LINE) == 1
+    assert ("helper", "Hello world.") in history
+
+
+def test_loop_fast_brain_never_says_give_me_a_sec(tmp_path, monkeypatch):
+    monkeypatch.setattr(almod, "ACK_SECONDS", 0.2)
+    session = _FakeSession([_report(addressee="for Wren",
+                                    is_owner=True)])
+    spoken = []
+
+    def _fast_stream(prompt, on_sentence, job_id):
+        on_sentence("Hello world.", job_id)
+        return {"ok": True, "text": "Hello world.",
+                "streamed": True}
+
+    loop = almod.AlwaysListeningLoop(
+        session, lambda: (_streams(), None, ""),
+        transcribe_fn=lambda samples: ("Wren, say hello.", ""),
+        reply_fn=lambda prompt: "unused",
+        reply_stream_fn=_fast_stream,
+        speak_fn=lambda text: spoken.append(text),
+        stop_speak_fn=lambda: None,
+        history_fn=lambda speaker, text: None,
+        mark_processed_fn=lambda speaker, text: None,
+        open_loops_fn=lambda: [],
+        switches_path=_switches_file(tmp_path, stream_replies="on"),
+        trust_base=tmp_path)
+    loop.run(max_turns=1)
+    _wait_spoken(loop)
+    assert spoken == ["Hello world."]
+    assert almod.ACK_LINE not in spoken
+
+
+def test_loop_now_interruption_cancels_think_job(tmp_path):
+    # V40.10: a "now" interruption cancels the reply in
+    # progress — a slow brain's answer, when it finally lands,
+    # is never spoken. The interrupting reply is spoken instead.
+    import threading
+    import time
+    session = _FakeSession([
+        _report(addressee="for Wren", is_owner=True),
+        _report(addressee="for Wren", is_owner=True)])
+    release = threading.Event()
+    spoken = []
+
+    def _reply(prompt):
+        if "first" in prompt:
+            release.wait(timeout=10)
+            return "The first slow answer."
+        return "The interrupting answer."
+
+    loop = almod.AlwaysListeningLoop(
+        session, lambda: (_streams(), None, ""),
+        transcribe_fn=lambda samples: (
+            "Wren, first question?", ""),
+        reply_fn=_reply,
+        speak_fn=lambda text: spoken.append(text),
+        stop_speak_fn=lambda: None,
+        history_fn=lambda speaker, text: None,
+        mark_processed_fn=lambda speaker, text: None,
+        open_loops_fn=lambda: [],
+        switches_path=_switches_file(tmp_path),
+        trust_base=tmp_path)
+    # The first turn's brain call blocks; the loop is thinking.
+    # Drive the first turn through _handle_turn directly, then
+    # interrupt it with a "now" turn while it is still thinking.
+    summary = {"stopped_reason": "", "turns_heard": 0,
+               "turns_logged": 0, "turns_answered": 0,
+               "facts_stored": 0, "echoes_skipped": 0,
+               "tv_skipped": 0, "natters": 0}
+    loop._handle_turn(_report(addressee="for Wren", is_owner=True),
+                      _streams(), None, summary)
+    deadline = time.time() + 5
+    while not loop._think_busy and time.time() < deadline:
+        time.sleep(0.05)
+    assert loop._think_busy
+    # Wren is speaking (the grade needs it): a critical turn.
+    # "No, wait, that is wrong" is a correction while speaking
+    # (critical) and trips no voice door — "stop that" would
+    # have been answered by the stop door instead.
+    loop._speaking = True
+    loop._transcribe_fn = lambda samples: (
+        "No, wait, that is wrong", "")
+    loop._handle_turn(_report(addressee="for Wren", is_owner=True),
+                      _streams(), None, summary)
+    release.set()
+    loop._wait_idle(timeout=10)
+    assert "The first slow answer." not in spoken
+    assert "The interrupting answer." in spoken
+
+
+def test_echo_window_is_per_sentence(tmp_path):
+    # V40.10: the echo check is per sentence against the echo
+    # window, not the whole reply. A turn quoting an EARLY
+    # sentence of a long reply, after the window moved on, is
+    # answered — it is the owner quoting Wren back, not echo.
+    # A turn matching the sentence just spoken IS skipped.
+    session = _FakeSession([])
+    spoken = []
+    loop = _make_loop(
+        session, lambda: (_streams(), None, ""),
+        [], spoken=spoken,
+        switches_path=_switches_file(tmp_path))
+    # Wren spoke a long reply, sentence by sentence; the window
+    # now holds only the recent sentences.
+    for sentence in ("The sky is blue today.",
+                     "The meeting is at three o'clock.",
+                     "The roof is metal and the walls are wood.",
+                     "The garden grows tomatoes in summer.",
+                     "The river runs past the old mill.",
+                     "The train leaves at half past six.",
+                     "The book on the shelf is about sailing.",
+                     "The cat sleeps on the warm windowsill.",
+                     "The rain stopped just after midnight."):
+        loop._note_spoken(sentence)
+    summary = {"stopped_reason": "", "turns_heard": 0,
+               "turns_logged": 0, "turns_answered": 0,
+               "facts_stored": 0, "echoes_skipped": 0,
+               "tv_skipped": 0, "natters": 0}
+    # Quoting the FIRST sentence (long out of the window) is a
+    # turn to answer, not echo.
+    loop._transcribe_fn = lambda samples: (
+        "The sky is blue today.", "")
+    loop._handle_turn(_report(addressee="for Wren", is_owner=True),
+                      _streams(), None, summary)
+    assert summary["echoes_skipped"] == 0
+    # Quoting the sentence just spoken IS echo.
+    loop._transcribe_fn = lambda samples: (
+        "The rain stopped just after midnight.", "")
+    loop._handle_turn(_report(addressee="for Wren", is_owner=True),
+                      _streams(), None, summary)
+    assert summary["echoes_skipped"] == 1
 
 
 def test_loop_both_at_once_mic_and_loopback(tmp_path):

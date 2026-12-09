@@ -414,6 +414,24 @@ class SeeingLoop:
                     mem_path = (self.base / "self"
                                 / "memories.json")
                     store = _fm.load_memories(mem_path)
+                    # Movie running summary (V40.10, context):
+                    # while watch-and-listen is on, Wren is
+                    # watching something with Bunny — a movie,
+                    # a game — so the sight hook feeds new
+                    # beats into the running summary. When the
+                    # switch is off, the flag clears and new
+                    # sights stop feeding it (the summary
+                    # itself stays, it is still true of what
+                    # was watched).
+                    try:
+                        from tools import context_compress as _cc
+                        if (switches or {}).get(
+                                "watch_and_listen"):
+                            _cc.set_watching(store, True)
+                        else:
+                            _cc.clear_watching(store)
+                    except Exception:
+                        pass
                     for obs in judged:
                         kind = (obs.get("kind") or "").lower()
                         _fm.store_sight(

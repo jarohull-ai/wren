@@ -33,7 +33,7 @@ the same memory/self; only the prompt budget re-tiers.
 ## How to download a model (the same for every row)
 
 The installer **asks first**, then downloads the **starter model**
-(Dolphin 1B) for you, in the background after install, if you say
+(Qwen 4B) for you, in the background after install, if you say
 yes — you do not need the steps below for it. It also downloads
 the two small MiniLM memory models (the embedder and the reranker,
 §12–§13) during install, no asking — they are part of the install.
@@ -137,13 +137,16 @@ able to use tools (function calling / structured output).
 
 | Tier | Model | Repo / file | Size (Q4_K_M) | RAM needed | Speed: PHONE / T430 / DESKTOP-CPU / DESKTOP-GPU |
 |---|---|---|---|---|---|
-| PHONE | Dolphin 1B | `bartowski/Dolphin3.0-Llama3.2-1B-GGUF` / `Dolphin3.0-Llama3.2-1B-Q4_K_M.gguf` — VERIFIED 2026-11-03 via the HF file list (807,697,440 bytes on disk in Phase 3, GGUF v3, 147 tensors, 81 metadata entries) | 0.81 GB class (771 MiB) | ~1.5 GB total | interactive / interactive / interactive / interactive |
-| T430 / default chat | Dolphin 3B | `bartowski/Dolphin3.0-Llama3.2-3B-GGUF` / `Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf` | 2.02 GB | ~4 GB | does not fit comfortably / interactive / interactive / interactive |
+| PHONE | (none — rule-tools-only) | — | — | — | No brain is claimed for the phone: the 4B starter needs about 3 GB free to run and the Galaxy A16 has 3.4 GB of RAM total, and that has not been proven to fit — so the phone copy runs on the rule tools, honestly, until a small brain is proven on it. |
+| T430 / default chat | Qwen 4B abliterated (Huihui-Qwen3.5-4B) — the starter | `mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF` / `Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf` — VERIFIED 2026-12-08 (2,707,514,688 bytes on disk, SHA-256 `423f10b6ec2d99c3378143d7cd3b80eb4887b3ed92103103ac59173b404f4f7c`) | 2.71 GB | ~5 GB | no / interactive / interactive / interactive |
 | DESKTOP batch / deep | Dolphin 8B | `bartowski/Dolphin3.0-Llama3.1-8B-GGUF` / `Dolphin3.0-Llama3.1-8B-Q4_K_M.gguf` — VERIFIED, file list includes Q4_K_L 5.31 GB, Q4_K_M class ~4.9 GB | 4.92 GB | ~8 GB | no / slow-usable / slow-usable–batch / interactive |
 | WORKSTATION only | Dolphin 24B | `bartowski/Dolphin3.0-Llama3.1-24B-GGUF` (family pattern; verify file list) | 14.33 GB | ~20 GB | no / no / no / batch–overnight |
 | NOT recommended | Dolphin 70B | Family exists, ~42.5 GB Q4 | 42.52 GB | 48 GB+ | no on any machine Bunny owns — listed so nobody downloads it by mistake |
 
-Fallback chain (BRAIN): 8B → 3B → 1B → rule tools (no brain).
+Fallback chain (BRAIN): 8B → 4B → rule tools (no brain).
+(V40.10: the 1B/3B are no longer in the chain — they run too
+poorly to be recommended; the 4B starter is the smallest brain
+Wren recommends.)
 If no GGUF is in `models/`, `brain status` says
 "brain loaded: NO — rule tools only" and `talk` says so too.
 It never pretends a reply came from a model that is not loaded.
@@ -203,7 +206,7 @@ The CHECKER is a role, not necessarily a second download:
 
 No separate model download is required for CHECKER. If Bunny
 wants a dedicated checker model later, the default pick is
-Dolphin 3B (small, fast, different enough from an 8B brain to
+the Qwen 4B starter (small, fast, different enough from an 8B brain to
 catch obvious errors, cheap enough to keep resident).
 
 ## 5. CHEMISTRY — the honest slot
@@ -315,8 +318,8 @@ disguises the failure as "I don't know".
 
 | Who / machine | Download first | Download second (only if needed) | Do NOT download yet |
 |---|---|---|---|
-| Bunny, phone copy | Dolphin 1B Q4 (0.81 GB) — or rule-tools-only, honestly | Whisper tiny (75 MB) for voice | Anything 7B+ (does not fit) |
-| Bunny, T430 copy | Dolphin 3B Q4 (2.02 GB) | Qwen2.5-Coder 7B Q4 (for code jobs, one at a time) | 14B, 24B, 70B |
+| Bunny, phone copy | Rule-tools-only, honestly — no brain fits the phone yet: the 4B starter needs about 3 GB free and the Galaxy A16 has 3.4 GB of RAM total, and that has not been proven to work, so no brain is claimed here | Whisper tiny (75 MB) for voice | Anything 4B+ (does not fit — unproven) |
+| Bunny, T430 copy | Qwen 4B abliterated Q4 (2.71 GB) — the starter | Qwen2.5-Coder 7B Q4 (for code jobs, one at a time) | 14B, 24B, 70B |
 | Noor, desktop CPU | Dolphin 8B Q4 (4.92 GB) | Qwen2.5-Coder 7B Q4, then R1-Distill 7B for reasoning | 24B+ until a GPU exists |
 | Noor, desktop GPU 12–16 GB | Dolphin 8B Q4 + Qwen2.5-Coder 7B Q4 | R1-Distill 14B abliterated Q4 (uncensored, tensorblock), Qwen2.5-VL 7B abliterated (both files: GGUF + mmproj) | 70B |
 | Overnight / deep work (any GPU machine) | The 14B reasoner, run as a batch job | Dolphin3-Cyber 8B for lab explanation | A 70B "just to try it" — it will not finish in a useful time on these machines |

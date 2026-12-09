@@ -19,7 +19,7 @@ Two pieces, both in plain words, never raising:
   usable card is detected): the CUDA/Vulkan release package
   into bin/gpu/, recorded in self/gpu.json; macOS needs no
   separate package (Metal is already in the macOS build).
-- The starter model (Dolphin 1B, 771 MB): downloaded in the
+- The starter model (Qwen 4B, 2.71 GB): downloaded in the
   background after the owner says yes (see
   tools/fetch_model.py), resumable, size-checked. Wren works
   right away; the brain switches on when the file lands.
@@ -1023,8 +1023,8 @@ def _finish_runner_install(base, msg, run=None, verified=None,
                            "checksum from the release), and there is "
                            "no model here to test it with — so it "
                            "does not count as installed. Download "
-                           "the starter model first (it is the 1B "
-                           "model, about 771 MB), then run the "
+                           "the starter model first (it is the 4B "
+                           "model, about 2.71 GB), then run the "
                            "installer again — or get a runner by "
                            "hand: see INSTALL-README.md, 'The "
                            "runner'.")
@@ -2115,8 +2115,9 @@ def start_model_download(base, spawn=None):
         done = st.get("bytes", 0)
         return ("downloading",
                 "The starter model is already downloading in the "
-                "background (%d MB of 771 MB so far) — nothing else "
-                "started." % (done // (1024 * 1024)))
+                "background (%d MB of %d MB so far) — nothing else "
+                "started." % (done // (1024 * 1024),
+                              MODEL_BYTES // (1024 * 1024)))
     script = base / "tools" / "fetch_model.py"
     cmd = [sys.executable, str(script)]
     go = spawn or _spawn_detached
@@ -2134,7 +2135,7 @@ def start_model_download(base, spawn=None):
                     "and rule replies work), and the brain switches "
                     "on when the download finishes.")
         return ("started",
-                "The starter model (771 MB) is downloading in the "
+                "The starter model (2.71 GB) is downloading in the "
                 "background — Wren works now (it remembers, and its "
                 "tools and rule replies work), and the brain switches "
                 "on when the download finishes. If the download is "

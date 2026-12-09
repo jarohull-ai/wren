@@ -525,6 +525,18 @@ _REMIND_IN_FIRST_RE = re.compile(
 _REMIND_IN_BARE_RE = re.compile(
     r"\bremind\s+me\s+in\s+(.+?)\s*$", re.I)
 
+# Event-anchored reminders (V40.10, Gate 4): "remind me 30
+# minutes before my dentist", "remind me an hour before the
+# dentist" — the reminder fires off the event, not a fixed
+# time. The duration half is read by the same short-duration
+# reader as the "in 20 minutes" reminders; only relative
+# minute/hour durations count. A phrase with no duration
+# ("remind me to call mum before dinner") never matches
+# here — the duration check guards it.
+_REMIND_BEFORE_RE = re.compile(
+    r"\bremind\s+me\s+(.+?)\s+before\s+(?:my\s+|the\s+)?(.+?)\s*$",
+    re.I)
+
 
 def _short_duration_epoch(fragment, now):
     """Epoch seconds for a relative minute/hour duration, or
@@ -666,6 +678,55 @@ def handle_chat_turn(text, switches=None, base=None):
         if m and not _pm.negated_before(stripped, m.start()):
             return ("What should I remind you about %s?"
                     % m.group(1).strip().lower())
+        # Event-anchored (V40.10, Gate 4): "remind me 30
+        # minutes before my dentist" — the reminder fires off
+        # the event's CURRENT start, re-read fresh every tick,
+        # so a moved event moves the reminder and a cancelled
+        # event kills it. The event is found by name; when no
+        # event matches, Wren says so plainly and never
+        # guesses. The stored date is only where the event was
+        # when the reminder was made — the anchor (uid +
+        # minutes) is what fires it.
+        m = _REMIND_BEFORE_RE.search(stripped)
+        if m and not _pm.negated_before(stripped, m.start()):
+            frag = (m.group(1) or "").strip()
+            event_name = (m.group(2) or "").strip()
+            dur_epoch = _short_duration_epoch(frag, time.time())
+            if dur_epoch is not None and event_name:
+                minutes = int(round(
+                    (dur_epoch - time.time()) / 60.0))
+                from tools import calendar as _calmod
+                event = _calmod.find_event_by_name(
+                    event_name, base=base)
+                if event is None:
+                    return ("I don't see %s on your calendar — "
+                            "which day is it?" % event_name)
+                summary = (event.get("summary")
+                           or event_name).strip()
+                start = _calmod._event_dt(event.get("start"))
+                day = start.date() if start is not None \
+                    else date.today()
+                # The anchor rides in the stored text, like the
+                # short reminders' due date+time: deadlines.md
+                # is markdown, and only date + text survive its
+                # round-trip — an event_uid key on the row would
+                # be dropped on the next read. The firing
+                # parses the anchor back out of the text. The
+                # uid gets its own parenthetical — "(event
+                # <uid>)" — so the reader can find it exactly
+                # and the firing line can strip it cleanly.
+                stored = "%s (%d minutes before) (event %s)" % (
+                    summary, minutes, event.get("uid") or "")
+                projects_dir = (Path(base) / "projects"
+                                if base else None)
+                ok, _msg, _parsed = add_deadline(
+                    "personal", day.isoformat(), stored,
+                    projects_dir=projects_dir)
+                if not ok:
+                    return ("I could not save that reminder — "
+                            "nothing was stored.")
+                return ("I'll remind you %d minutes before your %s."
+                        % (minutes, summary))
         # Short reminders (option (c)): "in 20 minutes",
         # "in 2 hours" — stored with their due time, fired by
         # the existing 60-second tick. Only relative minute /

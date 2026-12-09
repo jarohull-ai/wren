@@ -247,6 +247,114 @@ def record_refused(kind, detail, reason, base=None):
                          base=base, status="refused")
 
 
+# --- Initiative (V40.10, Gate 1) --------------------------------------
+# Wren's own idea, proposed through the gate. The propose path
+# mirrors the self-change propose path above: the idea goes
+# through permissions.resolve(job_type="initiative") — the
+# initiative switch, the safe list, the trust ladder — and
+# lands in one of three places: allowed (the caller runs it,
+# then calls note_initiative_done), asked (it waits on the
+# review list as a proposal), or brushed off before (never
+# proposed again). Money never auto-allows here (see
+# tools/permissions.py _resolve_initiative). Every solo act
+# gets one action-ledger entry and one plain announcement —
+# nothing solo ever happens silently.
+
+
+def propose_initiative(action, description, switches=None, base=None,
+                       kind="initiative"):
+    """Propose one of Wren's own ideas. ``action`` is the
+    permissions action dict {"tool", "text", "target"};
+    ``description`` is the idea in plain words. Returns
+    {"verdict": "allow" | "ask", "reason": plain words,
+    "record": the self-change record or None,
+    "brushed_off": bool}. An allowed idea is NOT run here —
+    the caller runs it, then calls note_initiative_done with
+    the outcome. An asked idea is recorded as proposed AND
+    put on the review list, so the owner can approve or
+    decline it there. Never raises."""
+    try:
+        from tools import permissions as _permmod
+        action = dict(action or {})
+        description = (description or "").strip() \
+            or (action.get("text") or "").strip() or "an idea"
+        kind = (kind or "initiative").strip() or "initiative"
+        if is_brushed_off(kind, description, base=base):
+            return {"verdict": "ask",
+                    "reason": ("That idea was brushed off before — "
+                               "it is not proposed again."),
+                    "record": None, "brushed_off": True}
+        switches = switches if switches is not None \
+            else _read_switches(base)
+        verdict = _permmod.resolve(
+            action, switches=switches, base=base,
+            job_type="initiative")
+        if verdict.get("verdict") == "allow":
+            return {"verdict": "allow",
+                    "reason": verdict.get("reason") or "",
+                    "record": None, "brushed_off": False}
+        # Asked (or denied): the idea waits. Record it as
+        # proposed in the self-changes list AND on the review
+        # list, so the owner sees it in both places and can
+        # approve or decline it.
+        record = record_change(
+            kind, description,
+            "I would like to do this on my own: %s" % description,
+            base=base, status="proposed")
+        try:
+            _permmod.add_review(
+                decision=("Should Wren do this on its own: %s"
+                          % description),
+                did_instead="Nothing — it waited for your yes.",
+                needs="Your yes or no on the review list.",
+                level="ASK", action=action, base=base)
+        except Exception:
+            pass
+        return {"verdict": "ask",
+                "reason": verdict.get("reason") or "",
+                "record": record, "brushed_off": False}
+    except Exception:
+        return {"verdict": "ask",
+                "reason": ("The initiative gate could not be read — "
+                           "it waits on the review list."),
+                "record": None, "brushed_off": False}
+
+
+def note_initiative_done(action, description, outcome, base=None):
+    """After an initiative act ran: one action-ledger entry,
+    the trust-ladder note, and the plain announcement line.
+    ``outcome`` is "ok" when it ran and finished, anything
+    else when it failed or was refused. Returns the
+    announcement line (one short sentence). Never raises."""
+    try:
+        from tools import action_ledger as _ledgermod
+        from tools import permissions as _permmod
+        action = dict(action or {})
+        description = (description or "").strip() \
+            or (action.get("text") or "").strip() or "an idea"
+        clean = (outcome or "").strip().lower() == "ok"
+        _permmod.initiative_note_outcome(base=base, clean=clean)
+        _ledgermod.record(
+            base=base, action=action.get("tool") or "initiative",
+            canonical=description, did=description,
+            for_whom="owner", context="initiative",
+            source="own", outcome="ok" if clean else "failed")
+        if clean:
+            line = "I did this on my own: %s." % description
+        else:
+            line = ("I tried to do this on my own and it did not "
+                    "work: %s." % description)
+        try:
+            record_change("initiative", description, line,
+                          base=base, status="done" if clean
+                          else "refused")
+        except Exception:
+            pass
+        return line
+    except Exception:
+        return ""
+
+
 def list_changes(base=None, limit=None):
     """All self-changes, oldest first. Never raises."""
     try:

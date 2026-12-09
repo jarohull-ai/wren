@@ -363,6 +363,51 @@ def test_picker_order_chained_then_research_then_followup():
     assert thought["source"] == "letters"
 
 
+def test_picker_forgot_to_tell_above_followup_below_research():
+    # V40.10, Gate 2 — speak up: forgot-to-tell sits above
+    # follow-ups (it is something Wren owes the owner) and
+    # below research and curiosity (a new finding still wins).
+    # One per release, oldest first: the candidates arrive
+    # oldest first and the first one is picked.
+    forgot = [{"text": "I forgot to tell you — Violet left a "
+                       "message for you: call her back.",
+               "topic": "a message I forgot to tell you about",
+               "facts": ["I meant to tell you this and did not "
+                         "get to it yet."],
+               "entry_id": 1, "kind": "pending_for_owner"},
+              {"text": "I forgot to tell you — Sam left a "
+                       "message for you: the fence is fixed.",
+               "topic": "a message I forgot to tell you about",
+               "facts": ["I meant to tell you this and did not "
+                         "get to it yet."],
+               "entry_id": 2, "kind": "pending_for_owner"}]
+    followup = {"question": "How did the fence quote go?",
+                "topic": "the fence quote", "status": "open",
+                "id": 1}
+    research = {"text": "Found it: the answer is 42.",
+                "topic": "the answer"}
+    # Forgot-to-tell beats follow-ups.
+    thought = thinkmod.pick(
+        curiosities=[], followups=[followup],
+        forgot_to_tell=forgot, research_fn=lambda: None)
+    assert thought["source"] == "forgot_to_tell"
+    assert "Violet" in thought["text"]
+    assert thought["needs_brain"] is True
+    # Research still beats it.
+    thought = thinkmod.pick(
+        curiosities=[], followups=[followup],
+        forgot_to_tell=forgot,
+        research_fn=lambda: research)
+    assert thought["source"] == "research_loop"
+    # A repeat (already spoken) is skipped, never repeated.
+    thought = thinkmod.pick(
+        curiosities=[], followups=[followup],
+        forgot_to_tell=forgot, research_fn=lambda: None,
+        spoken_texts=["I forgot to tell you — Violet left a "
+                      "message for you: call her back."])
+    assert "Sam" in thought["text"]
+
+
 def test_curiosity_chaining_from_an_owner_answer(tmp_path):
     cpath = tmp_path / "curiosities.json"
     row = curiosity.add_curiosity(

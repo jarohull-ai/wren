@@ -1018,3 +1018,315 @@ def handle_chat_turn(text, switches=None, base=None):
         return "\n".join(lines)
     except Exception:
         return None
+
+
+# --- Proactive reads (V40.10, Gate 4) ---------------------------------
+# Nothing proactively read the calendar before this: the store
+# + question-answering existed, proactive use did not. These
+# functions read the LOCAL cache only — no new switch (the
+# local .ics half has no switch today, and the radicale
+# switch already gates sync), no Google path (Decision 63:
+# Radicale/self-hosted), never a share (the calendar stays
+# local; events are named to the owner only). All date/time
+# maths is deterministic, here — the brain never computes a
+# date. Never raise; an unreadable calendar reads as empty.
+# Times are local; an event with a UTC offset is converted
+# to local before it is compared or shown.
+
+
+def _event_dt(value):
+    """One event start/end string -> a local naive datetime,
+    or None when it cannot be read. Accepts the ISO strings
+    the store writes (naive local, or with a UTC offset)."""
+    try:
+        from datetime import datetime as _datetime
+        raw = str(value or "").strip()
+        if not raw:
+            return None
+        dt = _datetime.fromisoformat(raw)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone().replace(tzinfo=None)
+        return dt
+    except Exception:
+        return None
+
+
+def _local_now(now=None):
+    from datetime import datetime as _datetime
+    if now is None:
+        return _datetime.now()
+    if isinstance(now, _datetime):
+        return now
+    try:
+        from datetime import datetime as _dt2
+        parsed = _dt2.fromisoformat(str(now))
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone().replace(tzinfo=None)
+        return parsed
+    except Exception:
+        return _datetime.now()
+
+
+def _store_events(base=None, switches=None):
+    try:
+        store = CalendarStore(base=base, switches=switches)
+        return store.list_events() or []
+    except Exception:
+        return []
+
+
+def _is_stale(base=None):
+    """True when a server is named but the copy was never
+    synced — the proactive read then says it is stale, never
+    a confident wrong answer."""
+    try:
+        store = CalendarStore(base=base)
+        config = store._config()
+        return bool(config.get("server_url")) \
+            and config.get("last_synced") is None
+    except Exception:
+        return False
+
+
+def find_event_by_name(name, base=None, now=None, switches=None):
+    """The next upcoming event whose summary names ``name`` —
+    every word of the name, case-insensitive, in the summary
+    ("dentist" finds "Dentist appointment"; "meeting violet"
+    finds "Meeting with Violet"). The anchor for an
+    event-anchored reminder: the reminder stores the event's
+    uid, and the firing re-reads the event fresh, so a moved
+    event moves the reminder and a cancelled event kills it.
+    Returns the event dict, or None when no upcoming event
+    matches. Never raises."""
+    try:
+        words = [w for w in str(name or "").split() if w]
+        if not words:
+            return None
+        moment = _local_now(now)
+        upcoming = []
+        for event in _store_events(base, switches):
+            start = _event_dt(event.get("start"))
+            if start is None or start < moment:
+                continue
+            summary = str(event.get("summary") or "").lower()
+            if all(w.lower() in summary for w in words):
+                upcoming.append((start, event))
+        if not upcoming:
+            return None
+        upcoming.sort(key=lambda pair: pair[0])
+        return upcoming[0][1]
+    except Exception:
+        return None
+
+
+def todays_events(base=None, now=None, switches=None):
+    """Today's events from the local cache, earliest first.
+    Never raises; [] when there are none or the calendar
+    cannot be read."""
+    try:
+        moment = _local_now(now)
+        today = moment.date().isoformat()
+        out = []
+        for event in _store_events(base, switches):
+            start = _event_dt(event.get("start"))
+            if start is not None \
+                    and start.date().isoformat() == today:
+                out.append(event)
+        out.sort(key=lambda e: str(e.get("start") or ""))
+        return out
+    except Exception:
+        return []
+
+
+def next_event(base=None, now=None, switches=None):
+    """The next event starting at or after now (today or
+    later), or None. Never raises."""
+    try:
+        moment = _local_now(now)
+        upcoming = []
+        for event in _store_events(base, switches):
+            start = _event_dt(event.get("start"))
+            if start is not None and start >= moment:
+                upcoming.append((start, event))
+        if not upcoming:
+            return None
+        upcoming.sort(key=lambda pair: pair[0])
+        return upcoming[0][1]
+    except Exception:
+        return None
+
+
+def events_in_next_hour(base=None, now=None, switches=None):
+    """Events starting within the next hour (now, now+1h].
+    Never raises; [] when there are none."""
+    try:
+        from datetime import timedelta as _timedelta
+        moment = _local_now(now)
+        horizon = moment + _timedelta(hours=1)
+        out = []
+        for event in _store_events(base, switches):
+            start = _event_dt(event.get("start"))
+            if start is not None and moment < start <= horizon:
+                out.append(event)
+        out.sort(key=lambda e: str(e.get("start") or ""))
+        return out
+    except Exception:
+        return []
+
+
+def event_now(base=None, now=None, switches=None):
+    """The event happening right now ([start, end) contains
+    now), or None. The availability hold reads this: while
+    an event is on, Wren holds non-urgent unprompted speech
+    and solo acts until it ends — never urgent/health items
+    or owner-initiated talk. Never raises."""
+    try:
+        moment = _local_now(now)
+        for event in _store_events(base, switches):
+            start = _event_dt(event.get("start"))
+            end = _event_dt(event.get("end"))
+            if start is None:
+                continue
+            if end is None:
+                # No end: an event counts as "on" for the
+                # hour it starts in.
+                from datetime import timedelta as _timedelta
+                end = start + _timedelta(hours=1)
+            if start <= moment < end:
+                return event
+        return None
+    except Exception:
+        return None
+
+
+def find_todays_conflicts(base=None, now=None, switches=None):
+    """Overlapping pairs among today's events, as a list of
+    (first, second) — earliest first, each pair once. A
+    conflict is a finding for the health watch, never a
+    silent overlap. Never raises; [] when there are none."""
+    try:
+        if homemod is None:
+            return []
+        events = todays_events(base, now, switches)
+        store = CalendarStore(base=base, switches=switches)
+        path = store.local_store_path()
+        pairs = []
+        seen = set()
+        for event in events:
+            start = event.get("start")
+            end = event.get("end")
+            if not start or not end:
+                continue
+            for clash in homemod.find_conflicts(
+                    path, start, end,
+                    exclude_uid=event.get("uid")):
+                key = tuple(sorted([
+                    str(event.get("uid") or event.get("summary")),
+                    str(clash.get("uid") or clash.get("summary"))]))
+                if key in seen:
+                    continue
+                seen.add(key)
+                first, second = sorted(
+                    [event, clash],
+                    key=lambda e: str(e.get("start") or ""))
+                pairs.append((first, second))
+        return pairs
+    except Exception:
+        return []
+
+
+def _when_text(event, now=None):
+    """An event's time in plain words: "2pm", "2:30pm", or
+    "tomorrow 2pm" when it is not today. Deterministic."""
+    try:
+        from datetime import timedelta as _timedelta
+        moment = _local_now(now)
+        start = _event_dt(event.get("start"))
+        if start is None:
+            return ""
+        when = start.strftime("%I:%M %p").lstrip("0")
+        when = when.replace(":00 ", " ").replace(" 0", " ")
+        if when.endswith("AM") or when.endswith("PM"):
+            when = when[:-2].strip() + when[-2:].lower()
+        if start.date() == moment.date():
+            return when
+        if start.date() == moment.date() + _timedelta(days=1):
+            return "tomorrow " + when
+        return start.strftime("%A ") + when
+    except Exception:
+        return ""
+
+
+def day_ahead_line(base=None, now=None, switches=None):
+    """The one 'day ahead' line for the brain's context at
+    conversation start: the next event only — "Next: dentist,
+    2pm" — in the trimmable context region, shedding before
+    kernel/request like any other context line. Not the whole
+    day, never the whole calendar. "" when there is nothing
+    next. A stale copy says so, never a confident wrong
+    answer. Never raises."""
+    try:
+        event = next_event(base, now, switches)
+        if event is None:
+            return ""
+        summary = (event.get("summary") or "(no title)").strip()
+        when = _when_text(event, now)
+        line = "Next: %s%s" % (summary, (", " + when) if when else "")
+        if _is_stale(base):
+            line += " (calendar copy is stale — never synced)"
+        return line
+    except Exception:
+        return ""
+
+
+def calendar_findings(base=None, now=None, switches=None):
+    """Findings for the health watch: a conflict is a finding
+    ("two things at 3pm"), with a plain fix; a stale copy
+    with events in it is a finding too. A plain next event
+    is NOT a finding — it is a thought, not an alarm, and it
+    goes through the picker instead. Each finding is {"line",
+    "fix"}. Told at most once a day by the health watch's own
+    daily dedupe. Never raises; [] when there is nothing."""
+    try:
+        out = []
+        for first, second in find_todays_conflicts(
+                base, now, switches):
+            when = _when_text(first, now)
+            out.append({
+                "line": ("Two things overlap%s: %s and %s."
+                         % ((" at " + when) if when else "",
+                            (first.get("summary") or "(no title)"),
+                            (second.get("summary") or "(no title)"))),
+                "fix": "Move one of them."})
+        if _is_stale(base) and todays_events(base, now, switches):
+            out.append({
+                "line": ("The calendar copy is stale — never "
+                         "synced, so today's events may be out "
+                         "of date."),
+                "fix": "Sync the calendar when the server is up."})
+        return out
+    except Exception:
+        return []
+
+
+def calendar_pick_candidates(base=None, now=None, switches=None):
+    """Picker candidates for the thinker: the next event when
+    it starts within the hour, and today's all-day events
+    (events with no start time are not timed — they are
+    listed by the chat door, not the picker). A plain next
+    event is a thought, not an alarm — low-score, like a
+    follow-up. Oldest first, one per event. Each candidate is
+    {"text", "topic"}. Never raises; [] when there is
+    nothing."""
+    try:
+        out = []
+        for event in events_in_next_hour(base, now, switches):
+            summary = (event.get("summary") or "(no title)").strip()
+            when = _when_text(event, now)
+            out.append({
+                "text": ("You have %s%s."
+                         % (summary, (" at " + when) if when else "")),
+                "topic": "upcoming: %s" % summary})
+        return out
+    except Exception:
+        return []

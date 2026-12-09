@@ -278,15 +278,39 @@ class LargeModelTestCase(unittest.TestCase):
 
     def test_defaults_unchanged(self):
         """Allowing larger models did not change the defaults:
-        1B/3B/8B remain the default brains with their sizes
-        and download links."""
+        1B/3B/8B remain known brains with their sizes and
+        download links — and V40.10 added the 4B starter and
+        the R1-7B-Uncensored i1 the same way (URL + bytes +
+        SHA-256 pin, all verified live)."""
         self.assertEqual(runner.KNOWN_MODEL_BYTES, {
             "Dolphin3.0-Llama3.2-1B-Q4_K_M.gguf": 807697440,
             "Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf": 2019382400,
             "Dolphin3.0-Llama3.1-8B-Q4_K_M.gguf": 4920749472,
+            "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf": 2707514688,
+            "DeepSeek-R1-Distill-Qwen-7B-Uncensored.i1-Q4_K_M.gguf":
+                4681088032,
         })
         for name in runner.KNOWN_MODEL_BYTES:
             self.assertIn(name, runner.KNOWN_MODEL_URLS)
+
+    def test_smallest_recommended_is_the_4b_starter(self):
+        """V40.10: the 'try a smaller brain' offer points at
+        the 4B starter, never at the 1B/3B — they are still
+        verified for existing installs but no longer
+        recommended."""
+        self.assertEqual(
+            runner.SMALLEST_RECOMMENDED_BRAIN,
+            "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf")
+        offer = runner._smaller_brain_offer(
+            "Dolphin3.0-Llama3.1-8B-Q4_K_M.gguf")
+        self.assertIn("Qwen 4B abliterated (the starter)", offer)
+        self.assertIn("2.71 GB", offer)
+        self.assertNotIn("Dolphin 1B", offer)
+        self.assertNotIn("Dolphin 3B", offer)
+        already = runner._smaller_brain_offer(
+            "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf")
+        self.assertIn("already the smallest brain Wren recommends",
+                      already)
 
 
 if __name__ == "__main__":

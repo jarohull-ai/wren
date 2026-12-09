@@ -406,9 +406,11 @@ def test_diagnosis_oom_kill_with_short_ram_blames_ram(tmp_path, monkeypatch):
     assert "0.5 GB free" in msg
     # V30: the diagnosis names the smaller brain to try, with
     # its size and download link — not a bare "smaller brain".
+    # V40.10: the smallest RECOMMENDED brain is the 4B starter,
+    # not the 1B — the 1B/3B are no longer recommended.
     assert "smallest brain" in msg
-    assert "Dolphin 1B" in msg
-    assert "0.81 GB" in msg
+    assert "Qwen 4B abliterated (the starter)" in msg
+    assert "2.71 GB" in msg
 
 
 def test_diagnosis_oom_kill_with_plenty_ram_does_not_blame_ram(

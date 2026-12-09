@@ -235,6 +235,14 @@ def _normalise(text):
     return " ".join((text or "").lower().replace("\\", "/").split())
 
 
+def _norm(name):
+    """A name, normalised for exact matching: lowercased,
+    whitespace collapsed. The reach-out recipient rule
+    (V40.10, Gate 3) matches names exactly on this form —
+    never fuzzy, never guessed."""
+    return " ".join(str(name or "").split()).lower()
+
+
 # --- Deny-always: REMOVED Nov 24 (owner order) ----------------------
 # The wall lived here: default_deny_entries (disable_gate,
 # impersonate, biometric, share_upload), load_deny,
@@ -565,6 +573,510 @@ def _is_costly(action):
     return any(w in text for w in _costly_words())
 
 
+# --- Initiative (V40.10, Gate 1) -------------------------------------
+# Wren acting on its own idea — not an owner-started job. The
+# initiative switch (default OFF) is the gate; the trust ladder
+# is the earning rule; the safe list is the boundary. Initiative
+# is NARROWER than the unattended switch: unattended ON allows
+# money for owner-started jobs, but an initiative act NEVER
+# moves money on its own — money on initiative always asks,
+# and the owner approves that one instance on the review list.
+# The ladder: ASK until 10 consecutive clean runs, then
+# unattended. A clean run is an initiative act that ran and
+# finished ok; a failure, a refusal, or an owner complaint
+# resets the count to zero. The record lives in
+# self/initiative_trust.json and never raises.
+
+INITIATIVE_TRUST_FILE = "initiative_trust.json"
+INITIATIVE_CLEAN_LADDER = 10
+
+
+def _initiative_trust_path(base=None):
+    return _self_dir(base) / INITIATIVE_TRUST_FILE
+
+
+def initiative_trust(base=None):
+    """Consecutive clean initiative runs (0 when no record).
+    Never raises."""
+    try:
+        data = _load_json(_initiative_trust_path(base),
+                          {"consecutive_clean": 0})
+        return int(data.get("consecutive_clean") or 0)
+    except Exception:
+        return 0
+
+
+def initiative_note_outcome(base=None, clean=True):
+    """Note one initiative act's outcome for the trust ladder:
+    clean (ran and finished ok) counts up one; anything else
+    resets the count to zero. Returns the new count. Never
+    raises."""
+    try:
+        path = _initiative_trust_path(base)
+        data = _load_json(path, {"consecutive_clean": 0,
+                                 "total_clean": 0,
+                                 "total_dirty": 0})
+        if clean:
+            data["consecutive_clean"] = \
+                int(data.get("consecutive_clean") or 0) + 1
+            data["total_clean"] = int(data.get("total_clean") or 0) + 1
+        else:
+            data["consecutive_clean"] = 0
+            data["total_dirty"] = int(data.get("total_dirty") or 0) + 1
+        _save_json(path, data)
+        return int(data.get("consecutive_clean") or 0)
+    except Exception:
+        return 0
+
+
+_MONEY_WORDS = ("money", "cash app", "bank", "dollar", "payment",
+                "pay ", "send ", "transfer", "spend", "charge",
+                "buy ", "$")
+
+
+def _is_money_action(action):
+    """A money/financial action: the text names money, a
+    payment, or a purchase. Never raises."""
+    try:
+        text = _normalise((action or {}).get("text") or "")
+        tool = ((action or {}).get("tool") or "").strip().lower()
+        if tool in ("money", "payment", "purchase", "buy"):
+            return True
+        return any(w in text for w in _MONEY_WORDS)
+    except Exception:
+        return False
+
+
+def _is_own_code_write(action):
+    """A write to Wren's own code: the text names a write verb
+    AND a code file (tools/, gui/, main.py, .py). Reading its
+    own code to learn is fine; writing it is never allowed.
+    Never raises."""
+    try:
+        text = _normalise((action or {}).get("text") or "")
+        words = text.split()
+        if not any(w in words for w in OWN_CODE_WRITE_WORDS):
+            return False
+        target = ((action or {}).get("target") or "").strip().lower()
+        joined = text + " " + target
+        return any(bit in joined for bit in
+                   ("tools/", "gui/", "main.py", ".py", "own code"))
+    except Exception:
+        return False
+
+
+def _is_initiative_safe(action, switches=None):
+    """The initiative safe list (V40.10, Gate 1): small,
+    reversible, Wren-only. An action is safe when it is free
+    (reads or calculates, changes nothing) or its kind is on
+    the self-access safe list — AND it is none of the
+    never-solo things: no money, no own-code write, no
+    sending (unless the reach-out switch is on — that is Gate
+    3, not this one), no login, no delete except Wren's own
+    temp/cache. Never raises; an unknown action is not safe."""
+    try:
+        switches = switches or {}
+        if _is_money_action(action):
+            return False
+        if _is_own_code_write(action):
+            return False
+        if _is_costly(action):
+            # Costly covers send/login/delete/app-control and
+            # the destructive verbs. One exception: deleting
+            # Wren's OWN temp/cache is on the safe list by
+            # name (self-access repair_temp) — it is small,
+            # reversible (regenerated), and Wren-only.
+            text = _normalise((action or {}).get("text") or "")
+            tool = ((action or {}).get("tool") or "").strip().lower()
+            kind = ((action or {}).get("kind") or "").strip().lower()
+            if kind in ("repair_temp",) or tool in ("repair_temp",):
+                return True
+            return False
+        if _is_free_action(action):
+            return True
+        kind = ((action or {}).get("kind") or "").strip().lower()
+        tool = ((action or {}).get("tool") or "").strip().lower()
+        try:
+            from tools import self_access as _samod
+            safe = tuple(getattr(_samod, "SAFE_KINDS", ()) or ())
+        except Exception:
+            safe = ()
+        if kind in safe or tool in safe:
+            return True
+        # The do-channel read/think actions are safe solo
+        # acts: research, recall, file read, ground, think.
+        if tool in ("research", "recall", "file", "ground",
+                    "think", "workbench"):
+            return True
+        return False
+    except Exception:
+        return False
+
+
+def _resolve_initiative(action, switches, base=None):
+    """The verdict for one initiative act (job_type
+    "initiative"): Wren's own idea, not an owner-started job.
+    The initiative switch is the gate; the safe list is the
+    boundary; the trust ladder is the earning rule. Money
+    never auto-allows on initiative — it always asks. Never
+    raises."""
+    try:
+        switches = switches or {}
+        if not switches.get("initiative", False):
+            return {"verdict": "ask", "level": "ASK",
+                    "reason": ("The initiative switch is OFF — "
+                               "Wren does not act on its own ideas "
+                               "until you turn it on in the Switches "
+                               "tab. This one waits on the review "
+                               "list."),
+                    "scope": None}
+        if _is_money_action(action):
+            return {"verdict": "ask", "level": "ASK",
+                    "reason": ("That would move money, and Wren "
+                               "never moves money on its own "
+                               "initiative — it waits on the review "
+                               "list for your yes."),
+                    "scope": None}
+        if not _is_initiative_safe(action, switches):
+            return {"verdict": "ask", "level": "ASK",
+                    "reason": ("That is not on the safe list for "
+                               "solo acts — it waits on the review "
+                               "list for your yes."),
+                    "scope": None}
+        clean = initiative_trust(base)
+        if clean < INITIATIVE_CLEAN_LADDER:
+            return {"verdict": "ask", "level": "ASK",
+                    "reason": ("Initiative is ON and this is a safe "
+                               "solo act, but the trust ladder is "
+                               "not earned yet (%d of %d clean runs) "
+                               "— it waits on the review list for "
+                               "your yes."
+                               % (clean, INITIATIVE_CLEAN_LADDER)),
+                    "scope": None}
+        return {"verdict": "allow", "level": "SILENT",
+                "reason": ("Initiative is ON, this is a safe solo "
+                           "act, and the trust ladder is earned "
+                           "(%d consecutive clean runs) — no asking "
+                           "for this one." % clean),
+                "scope": None}
+    except Exception:
+        return {"verdict": "ask", "level": "ASK",
+                "reason": ("The initiative gate could not be read — "
+                           "it waits on the review list."),
+                "scope": None}
+
+
+# --- Reach out (V40.10, Gate 3) --------------------------------------
+# Wren contacting a person on its own initiative — the social
+# half of initiative. The reach_out switch (default OFF) is
+# the gate; the recipient rule is the hard boundary; the trust
+# ladder (10 clean runs, the same ladder as initiative) is the
+# earning rule. The recipient rule: the recipient must be a
+# person Wren knows by told name AND be trusted (the owner's
+# trusted list, tools/trust.py) AND be in the channel/chat
+# allowlist (Discord or Telegram, tools/discord.py /
+# tools/telegram.py), named exactly — never guessed, never a
+# stranger. A fuzzy or unknown recipient means propose, never
+# send. The branch runs BEFORE the unattended branch on
+# purpose, like initiative: unattended ON must never send to
+# an unlisted stranger, and the ladder is the earning rule
+# the design names — a reach-out is a named job (not a bare
+# action), so it still never gets an unattended allow without
+# a job type. Money never auto-allows on reach-out. The
+# record lives in self/reach_out_trust.json and never raises.
+
+
+REACH_OUT_TRUST_FILE = "reach_out_trust.json"
+REACH_OUT_CLEAN_LADDER = 10
+
+
+def _reach_out_trust_path(base=None):
+    return _self_dir(base) / REACH_OUT_TRUST_FILE
+
+
+def reach_out_trust(base=None):
+    """Consecutive clean reach-out runs (0 when no record).
+    Never raises."""
+    try:
+        data = _load_json(_reach_out_trust_path(base),
+                          {"consecutive_clean": 0})
+        return int(data.get("consecutive_clean") or 0)
+    except Exception:
+        return 0
+
+
+def reach_out_note_outcome(base=None, clean=True):
+    """Note one reach-out's outcome for the trust ladder:
+    clean (sent and finished ok) counts up one; anything else
+    resets the count to zero. Returns the new count. Never
+    raises."""
+    try:
+        path = _reach_out_trust_path(base)
+        data = _load_json(path, {"consecutive_clean": 0,
+                                 "total_clean": 0,
+                                 "total_dirty": 0})
+        if clean:
+            data["consecutive_clean"] = \
+                int(data.get("consecutive_clean") or 0) + 1
+            data["total_clean"] = int(data.get("total_clean") or 0) + 1
+        else:
+            data["consecutive_clean"] = 0
+            data["total_dirty"] = int(data.get("total_dirty") or 0) + 1
+        _save_json(path, data)
+        return int(data.get("consecutive_clean") or 0)
+    except Exception:
+        return 0
+
+
+def _reach_out_known_names(base=None):
+    """Names Wren knows by told name: the trusted list plus
+    the people book. Never raises; [] when neither can be
+    read."""
+    try:
+        names = set()
+        try:
+            from tools import trust as _trust
+            for n in _trust.list_trusted(base):
+                if _norm(n):
+                    names.add(_norm(n))
+        except Exception:
+            pass
+        try:
+            from tools import forever_memory as _fm
+            from pathlib import Path as _Path
+            people_path = None
+            if base is not None:
+                people_path = _Path(base) / "self" / "people.json"
+            book = _fm.load_people(people_path)
+            for person in _fm.list_people(book):
+                if _norm(person.get("name")):
+                    names.add(_norm(person.get("name")))
+        except Exception:
+            pass
+        return names
+    except Exception:
+        return set()
+
+
+def _reach_out_allowlisted(name, channel, base=None):
+    """True when the name is on the channel/chat allowlist
+    for ``channel`` ("discord" or "telegram"), or on either
+    channel's allowlist when no channel is named. The
+    allowlist names authors (owner / trusted / mod); an
+    empty allowlist allows nothing. Never raises."""
+    try:
+        want = _norm(name)
+        if not want:
+            return False
+        channels = []
+        if (channel or "").strip().lower() in ("discord", "telegram"):
+            channels = [(channel or "").strip().lower()]
+        else:
+            channels = ["discord", "telegram"]
+        for ch in channels:
+            try:
+                if ch == "discord":
+                    from tools import discord as _dmod
+                    allow = _dmod.load_allowlist(base)
+                else:
+                    from tools import telegram as _tmod
+                    allow = _tmod.load_allowlist(base)
+                authors = allow.get("authors") or {}
+                listed = []
+                for role in ("owner", "trusted", "mod"):
+                    names = authors.get(role)
+                    if isinstance(names, list):
+                        listed.extend(names)
+                    elif isinstance(names, str) and names.strip():
+                        listed.append(names)
+                if want in {_norm(n) for n in listed if _norm(n)}:
+                    return True
+            except Exception:
+                continue
+        return False
+    except Exception:
+        return False
+
+
+def _reach_out_channel_switch(channel, switches):
+    """True when the text switch for the named channel is on
+    — discord_text for Discord, telegram_text for Telegram.
+    When no channel is named, true when either channel's
+    switch is on. Never raises."""
+    try:
+        switches = switches or {}
+        ch = (channel or "").strip().lower()
+        if ch == "discord":
+            return bool(switches.get("discord_text", False))
+        if ch == "telegram":
+            return bool(switches.get("telegram_text", False))
+        return bool(switches.get("discord_text", False)
+                    or switches.get("telegram_text", False))
+    except Exception:
+        return False
+
+
+def _reach_out_recipient_check(name, channel, switches,
+                               base=None):
+    """The hard recipient rule, in order: a recipient must be
+    named; must not be the owner (Wren talks to her
+    directly — she is not a reach-out); must be a person Wren
+    knows by told name; must be trusted; must be on the
+    channel/chat allowlist; and the channel's text switch
+    must be on. Returns (ok, reason, channel): ok True only
+    when every part holds; the reason is plain words for the
+    review list. Never raises."""
+    try:
+        want = _norm(name)
+        if not want:
+            return (False, "No recipient named — Wren never "
+                    "messages someone it cannot name.", "")
+        if want == "owner":
+            return (False, "The owner is not a reach-out "
+                    "recipient — Wren talks to her directly.",
+                    "")
+        if want not in _reach_out_known_names(base):
+            return (False,
+                    ("Wren does not know '%s' by told name — a "
+                     "fuzzy or unknown recipient means propose, "
+                     "never send." % name),
+                    "")
+        try:
+            from tools import trust as _trust
+            trusted = bool(_trust.is_trusted(name, base))
+        except Exception:
+            trusted = False
+        if not trusted:
+            return (False,
+                    ("'%s' is not on the owner's trusted list — "
+                     "a stranger is never contacted on Wren's own "
+                     "initiative." % name),
+                    "")
+        ch = (channel or "").strip().lower()
+        if ch not in ("discord", "telegram"):
+            # No channel named: the recipient must be
+            # allowlisted on a channel whose switch is on.
+            for cand in ("discord", "telegram"):
+                if _reach_out_allowlisted(name, cand, base) \
+                        and _reach_out_channel_switch(cand, switches):
+                    return (True, "", cand)
+            return (False,
+                    ("'%s' is not on any channel allowlist with "
+                     "its text switch on — Wren only reaches out "
+                     "through a channel it was put in." % name),
+                    "")
+        if not _reach_out_allowlisted(name, ch, base):
+            return (False,
+                    ("'%s' is not on the %s allowlist — Wren "
+                     "only reaches out to people on the channel's "
+                     "allowlist." % (name, ch)),
+                    "")
+        if not _reach_out_channel_switch(ch, switches):
+            return (False,
+                    ("The %s text switch is OFF — Wren cannot "
+                     "reach out through %s until it is on."
+                     % (ch, ch)),
+                    "")
+        return (True, "", ch)
+    except Exception:
+        return (False, "The recipient could not be checked — "
+                "it waits on the review list.", "")
+
+
+def _resolve_reach_out(action, switches, base=None):
+    """The verdict for one reach-out (job_type "reach-out"):
+    Wren contacting a person on its own initiative. The
+    reach_out switch is the gate; the recipient rule is the
+    hard boundary; the trust ladder is the earning rule.
+    Money never auto-allows on reach-out. Never raises."""
+    try:
+        switches = switches or {}
+        action = action or {}
+        if not switches.get("reach_out", False):
+            return {"verdict": "ask", "level": "ASK",
+                    "reason": ("The reach-out switch is OFF — "
+                               "Wren does not message people on its "
+                               "own until you turn it on in the "
+                               "Switches tab. This one waits on the "
+                               "review list."),
+                    "scope": None}
+        if _is_money_action(action):
+            return {"verdict": "ask", "level": "ASK",
+                    "reason": ("That would move money, and Wren "
+                               "never moves money on a reach-out — "
+                               "it waits on the review list for your "
+                               "yes."),
+                    "scope": None}
+        name = (action.get("target") or "").strip()
+        channel = (action.get("channel") or "").strip()
+        ok, reason, _ch = _reach_out_recipient_check(
+            name, channel, switches, base)
+        if not ok:
+            return {"verdict": "ask", "level": "ASK",
+                    "reason": reason,
+                    "scope": None}
+        clean = reach_out_trust(base)
+        if clean < REACH_OUT_CLEAN_LADDER:
+            return {"verdict": "ask", "level": "ASK",
+                    "reason": ("Reach out is ON and '%s' passes "
+                               "the recipient rule, but the trust "
+                               "ladder is not earned yet (%d of %d "
+                               "clean runs) — it waits on the review "
+                               "list for your yes."
+                               % (name, clean,
+                                  REACH_OUT_CLEAN_LADDER)),
+                    "scope": None}
+        return {"verdict": "allow", "level": "SILENT",
+                "reason": ("Reach out is ON, '%s' passes the "
+                           "recipient rule, and the trust ladder is "
+                           "earned (%d consecutive clean runs) — no "
+                           "asking for this one." % (name, clean)),
+                "scope": None}
+    except Exception:
+        return {"verdict": "ask", "level": "ASK",
+                "reason": ("The reach-out gate could not be read — "
+                           "it waits on the review list."),
+                "scope": None}
+
+
+def _looks_like_money_action(action):
+    """True when the action is a money action at all — the
+    narrow check from tools/money_actions.py (a money tool,
+    or a money verb with a parseable amount). Never raises."""
+    try:
+        from tools import money_actions as _money
+        return bool(_money._looks_like_money_action(action))
+    except Exception:
+        return False
+
+
+def _resolve_money(action, switches, base=None, job_type=None):
+    """The verdict for one money action: the money door
+    (tools/money_actions.py) decides. Verified + switch on
+    + owner-asked -> allow; anything else -> ask, with the
+    reason naming exactly what is missing or why it is
+    refused. Never raises."""
+    try:
+        from tools import money_actions as _money
+        verdict = _money.verify_money_action(
+            action, switches=switches, base=base,
+            job_type=job_type)
+        if verdict.get("ok"):
+            return {"verdict": "allow", "level": "SILENT",
+                    "reason": ("Money actions are ON and the "
+                               "door verified it — %s"
+                               % verdict.get("reason")),
+                    "scope": None}
+        return {"verdict": "ask", "level": "ASK",
+                "reason": verdict.get("reason") or "",
+                "scope": None}
+    except Exception:
+        return {"verdict": "ask", "level": "ASK",
+                "reason": ("The money door could not be read — "
+                           "it waits on the review list."),
+                "scope": None}
+
+
 def resolve(action, job_id=None, switches=None, base=None,
             job_type=None):
     """The gate's verdict for one action.
@@ -599,6 +1111,36 @@ def resolve(action, job_id=None, switches=None, base=None,
                 "reason": "The automation switch is OFF — turn it "
                           "on to run steps.",
                 "scope": None}
+    # Initiative (V40.10, Gate 1): Wren's own idea, not an
+    # owner-started job. This branch runs BEFORE the
+    # unattended branch on purpose — initiative is NARROWER
+    # than unattended (unattended ON allows money for
+    # owner-started jobs, but an initiative act NEVER moves
+    # money on its own), so the initiative verdict must win
+    # for initiative jobs.
+    if job_type == "initiative":
+        return _resolve_initiative(action, switches, base)
+    # Reach out (V40.10, Gate 3): Wren contacting a person
+    # on its own initiative. This branch runs BEFORE the
+    # unattended branch on purpose, like initiative — the
+    # recipient rule is HARD (allowlisted + trusted + exactly
+    # named, never guessed, never a stranger), so unattended
+    # ON must never send to an unlisted stranger, and the
+    # trust ladder is the earning rule the design names.
+    if job_type == "reach-out":
+        return _resolve_reach_out(action, switches, base)
+    # Money (V40.10 — the real-companion rule): Wren CAN move
+    # money when Bunny asks, through the money door — the
+    # money_actions switch is the gate, and the door verifies
+    # amount + destination + account deterministically BEFORE
+    # acting. This branch runs BEFORE the unattended branch
+    # on purpose: unattended ON must never move unverified
+    # money. Only actual money actions route here (a money
+    # tool, or a money verb with a parseable amount) — "send
+    # me the file" has no amount and falls through to the
+    # ordinary costly path, which asks.
+    if _looks_like_money_action(action):
+        return _resolve_money(action, switches, base, job_type)
     # The unattended switch (decision 10, built 2026-11-11,
     # earning gate removed 2026-11-11 by Bunny: "it can all
     # run on its own if it passed or not if that switch is

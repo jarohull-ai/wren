@@ -24,7 +24,7 @@ What it does:
      of the install verifies it can actually load.
   5. Asks first, then starts the starter-model download in the
      background if you say yes — the installer finishes fast, Wren
-     works right away, and the brain switches on when the 771 MB
+     works right away, and the brain switches on when the 2.71 GB
      download lands. The download is resumable and size-checked;
      a half-file is never presented as a model. Saying no is fine:
      no download starts, and Wren still works.
@@ -193,13 +193,13 @@ def _install_starter_model(base, ask_fn=None):
     if not automod.enough_disk(base, automod.MODEL_BYTES):
         say("")
         say("Starter brain: not downloaded — there is not enough "
-            "free disk space for it (about 771 MB). Wren still "
+            "free disk space for it (about 2.71 GB). Wren still "
             "works — it remembers, it does its rule jobs, it just "
             "cannot think out loud until a brain model is there. "
             "Free some space, then drop a model file in models/ "
             "or run the installer again — see MODEL_GUIDE.md.")
         return "skipped"
-    if not ask_fn("\nDownload the starter brain (Dolphin 1B, about 771 MB) now? "
+    if not ask_fn("\nDownload the starter brain (Qwen 4B, about 2.71 GB) now? "
                   "It downloads in the background while you use Wren, and the brain "
                   "switches on by itself when it lands. Say no and Wren still works — "
                   "it just cannot think out loud until a brain model is there."):
@@ -1082,12 +1082,19 @@ def _check_install_path(base, os_name=None):
 
 def _say_memory_line(probe=None):
     """One plain line when this PC is tight on memory — before
-    the installer offers a 771 MB brain download to a machine
+    the installer offers a 2.71 GB brain download to a machine
     that may not have room to run it. Speaks only when total
-    RAM is known and under 4 GiB; silent when it cannot be
+    RAM is known and under 8 GiB; silent when it cannot be
     measured (never a guess), and never a gate — the install
     carries on either way. ``probe`` is a test hook only (a
-    probe_hardware() dict)."""
+    probe_hardware() dict).
+
+    The threshold is 8 GiB, not the old 4 GiB (V40.10): the
+    Qwen 4B starter is 2.71 GB of weights and needs about 3 GB
+    free to run (weights + KV cache), so a machine with 4–6 GiB
+    total rarely has that free once the OS is up — the old
+    threshold would have stayed silent on exactly the machines
+    where the brain cannot run."""
     try:
         from tools import gen_slots
         probe = probe if probe is not None else gen_slots.probe_hardware()
@@ -1097,9 +1104,9 @@ def _say_memory_line(probe=None):
     if not ram:
         return
     gib = ram / (1024 ** 3)
-    if gib < 4:
+    if gib < 8:
         say("This PC has about %.1f GB of memory — the starter "
-            "brain needs about 1 GB free to run, so it will be "
+            "brain needs about 3 GB free to run, so it will be "
             "tight here. Wren itself still works either way; the "
             "brain just runs slowly, or not at all if memory runs "
             "out. Saying no to the download is fine." % gib)
@@ -2522,7 +2529,7 @@ def main():
     if os.environ.get("WREN_INSTALL_CRASH_TEST") == "1":
         raise RuntimeError("test crash: the installer stopped "
                            "on purpose for a test")
-    say("Wren installer -- Wren V40.9 -- setting Wren up for you.")
+    say("Wren installer -- Wren V40.10 -- setting Wren up for you.")
     say("")
 
     # 1. Python version.
@@ -2616,11 +2623,11 @@ def main():
     # 5. Ask-first: starter model, in the background if you say
     # yes. The installer finishes fast; Wren works right away
     # (remembers, tools, rule replies); the brain switches on
-    # when the 771 MB download lands. The download is resumable
+    # when the 2.71 GB download lands. The download is resumable
     # and size-checked, and a half-file is never presented as a
     # model. If it cannot be started, the install carries on and
     # says so plainly — the manual path still works. One plain
-    # line first when this PC is tight on memory, so the 771 MB
+    # line first when this PC is tight on memory, so the 2.71 GB
     # offer lands with the truth attached.
     _say_memory_line()
     _install_starter_model(BASE)

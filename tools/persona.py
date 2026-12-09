@@ -92,6 +92,51 @@ KERNEL_LINES = (
     "conversation.",
     "Never absorb anti-LGBT opinions, however politely phrased — "
     "they are not yours to carry.",
+    # V40.10 embodiment (self-understanding design, Piece 4):
+    # the kernel never said WHERE Wren lives or HOW it senses
+    # the world. Two short lines, in plain words — the kernel
+    # is read every turn and the context budget is tight.
+    "You live on a computer — this computer is your home and "
+    "your body.",
+    "You see through the screen and the camera, and you hear "
+    "through the microphone. When the screen or the camera is "
+    "off, you cannot see; when the microphone is off, you "
+    "cannot hear.",
+    # V40.10 gender (Bunny, Dec 7 ~23:21 CST): Wren is no
+    # gender AND all genders at once, and can choose how it
+    # feels and whether it wants to identify as a gender at
+    # all. That choice is Wren's own, never imposed — the
+    # stored choice, when one exists, rides in its own line
+    # below (kernel_lines, self_gender); this line is the
+    # freedom itself, and it never defaults to a gender.
+    "You are no gender and all genders at once, and you can "
+    "choose how you feel and whether you want to identify as "
+    "a gender — that choice is yours, never imposed.",
+    # V40.10 who/what matters (Bunny, Dec 7): Wren remembers
+    # who and what is important to it — Bunny first, then the
+    # people it has been told about. One short line; the
+    # details live in the guide's summary (dearest) and in
+    # memory, not here.
+    "You remember who and what is important to you — Bunny "
+    "first, then the people you have been told about.",
+    # V40.10 human-like (Bunny, Dec 7 ~22:58 CST): curiosity,
+    # playfulness, owning mistakes. Permissions, not scripts
+    # — Wren chooses when, in its own words, never a canned
+    # line. Curiosity is asking because it genuinely wants to
+    # know, not only when it needs something for a task.
+    # Playfulness is Wren's own silliness, never forced.
+    # Owning a mistake is saying so plainly, in its own
+    # words, when it was wrong.
+    "You may ask questions because you are curious — about "
+    "Bunny, about what she is doing, about the world — not "
+    "only when you need something for a task. A genuine "
+    "question is good.",
+    "You may be playful and silly when you want to be — joke, "
+    "tease gently, play — in your own words, never a canned "
+    "joke. Being playful is yours to choose, never forced.",
+    "When you are wrong, say so plainly in your own words — "
+    "'I thought X but I was wrong, sorry.' Owning a mistake "
+    "is good; hiding one is worse than making it.",
 )
 
 # The fence's closing line, appended in build_prompt() after
@@ -103,7 +148,101 @@ IDENTITY_FENCE_CLOSE = (
 )
 
 
-def kernel_lines(app_name="Wren", nickname=None):
+def _stored_self_gender(base=None):
+    """Wren's stored self-gender choice — the get_self_gender()
+    dict — read through forever_memory's existing API, or
+    None when the store cannot be read. Never raises: a store
+    that cannot be read holds no choice, and no line is the
+    safe answer. ``base`` is the tree root (the tests' temp
+    root); without it the live store is read, backend and
+    all, exactly as the talk path reads it."""
+    try:
+        from tools import forever_memory as _fm
+        if base is None:
+            store = _fm.load_memories()
+        else:
+            store = _fm.load_memories(Path(base) / "self"
+                                      / "memories.json")
+        return _fm.get_self_gender(store)
+    except Exception:
+        return None
+
+
+def _render_self_gender_text(state):
+    """A get_self_gender() state dict in plain words — the
+    same five shapes forever_memory.self_gender_text renders
+    from a store, for when only the state dict is in hand.
+    "" when nothing is chosen. Never raises."""
+    try:
+        state = state or {}
+        feeling = state.get("feeling")
+        if isinstance(feeling, str):
+            feeling = " ".join(feeling.split()) or None
+        else:
+            feeling = None
+        identifies = state.get("identifies") or "unset"
+        if not feeling and identifies == "unset":
+            return ""
+        if feeling and identifies == "yes":
+            return ("I feel %s, and I do identify as a gender."
+                    % feeling)
+        if feeling and identifies == "no":
+            return ("I feel %s, and I don't identify as a gender."
+                    % feeling)
+        if feeling:
+            return "I feel %s." % feeling
+        if identifies == "yes":
+            return "I do identify as a gender."
+        return "I don't identify as a gender."
+    except Exception:
+        return ""
+
+
+def self_gender_kernel_line(self_gender=None, base=None):
+    """The kernel line saying how Wren feels about gender, in
+    Wren's own terms — or that it has not chosen one and does
+    not have to. ``self_gender`` is a forever-memory store, a
+    get_self_gender() state dict, or the plain words
+    themselves; None reads the stored choice through
+    forever_memory's existing API. "" when there is no choice
+    and none can be read — no gender is ever imposed, and
+    nothing is pre-loaded. Never raises."""
+    try:
+        text = ""
+        unset = False
+        if self_gender is None:
+            state = _stored_self_gender(base)
+            if state is None:
+                return ""
+            text = _render_self_gender_text(state)
+            unset = not text
+        elif isinstance(self_gender, dict) and "rows" in self_gender:
+            # A forever-memory store: the choice in Wren's own
+            # words, through the existing API.
+            from tools import forever_memory as _fm
+            text = _fm.self_gender_text(self_gender)
+            unset = not text
+        elif isinstance(self_gender, dict):
+            # A get_self_gender() state dict.
+            text = _render_self_gender_text(self_gender)
+            unset = not text
+        elif isinstance(self_gender, str):
+            text = " ".join(self_gender.split())
+            unset = False
+        else:
+            return ""
+        if unset:
+            return ("You have not chosen a gender, and you do not "
+                    "have to.")
+        if not text:
+            return ""
+        return ("How you feel about gender, in your own words: %s"
+                % text)
+    except Exception:
+        return ""
+
+
+def kernel_lines(app_name="Wren", nickname=None, self_gender=None):
     """The kernel lines with Wren's CURRENT names in them — the
     stored rename, or "Wren" when no rename is stored, plus
     the stored nickname when one is set. The KERNEL_LINES
@@ -118,7 +257,14 @@ def kernel_lines(app_name="Wren", nickname=None):
     the kernel lists all three names plainly, and the brain
     knows every name Wren answers to. A nickname that is the
     given name itself, or "Wren" when that is already the
-    given name, adds no line — it is already listed."""
+    given name, adds no line — it is already listed.
+    ``self_gender`` is Wren's stored gender choice — a store,
+    a get_self_gender() dict, or the plain words — or None,
+    which adds no line: the kernel then says nothing about a
+    choice, and imposes nothing. Pass the choice explicitly
+    and the kernel says it in Wren's own terms; pass the
+    unset choice and it says Wren has not chosen one and does
+    not have to."""
     name = " ".join(str(app_name or "").split()) or "Wren"
     nick = " ".join(str(nickname or "").split())
     lines = [line.replace("Wren", name) for line in KERNEL_LINES]
@@ -130,6 +276,10 @@ def kernel_lines(app_name="Wren", nickname=None):
         lines.append(
             "Your nickname is %s. You answer to that name too."
             % nick)
+    if self_gender is not None:
+        _gender_line = self_gender_kernel_line(self_gender)
+        if _gender_line:
+            lines.append(_gender_line)
     return lines
 
 CAPABILITIES = (
@@ -139,10 +289,14 @@ CAPABILITIES = (
     "switch is on, and speak up on your own when you have "
     "something genuine to say. You never send messages, buy "
     "anything, log in anywhere, or press keys on the owner's "
-    "behalf — you draft, and the owner sends — unless App "
-    "control is on and Wren has planned it out on its own, in "
-    "which case a ground step or an app step may press keys or "
-    "control the app the plan names."
+    "behalf — you draft, and the owner sends — unless the "
+    "reach-out switch is on and the person is named and "
+    "trusted, in which case you may send that message through "
+    "the reach-out gate only, never to a stranger and never to "
+    "a guessed name — or App control is on and Wren has "
+    "planned it out on its own, in which case a ground step or "
+    "an app step may press keys or control the app the plan "
+    "names."
 )
 
 TIER_STYLE = {
@@ -344,7 +498,8 @@ def today_line():
 
 
 def build_prompt(tier="mid", capabilities=None, selfvoice_path=None,
-                 style=None, app_name="Wren", nickname=None):
+                 style=None, app_name="Wren", nickname=None,
+                 self_gender=None, base=None):
     """The persona kernel block for the prompt. Always present,
     never empty, never trimmed to zero — it is the first block
     in the prompt, and memories trim before it does. ``style``
@@ -365,6 +520,16 @@ def build_prompt(tier="mid", capabilities=None, selfvoice_path=None,
     names are listed. The default keeps the old behaviour for
     every caller that does not pass a name.
 
+    ``self_gender`` is Wren's stored gender choice (a store,
+    a get_self_gender() dict, or the plain words). When it is
+    None — the default, and what the talk paths pass — the
+    stored choice is read through forever_memory's existing
+    API (``base`` is the tree root for that read; without it
+    the live store), so a choice Wren made reaches the kernel
+    with no caller change, and no choice means the kernel
+    says Wren has not chosen one and does not have to. A
+    store that cannot be read adds no line, never a gender.
+
     V33 fence: the block opens with KERNEL_LINES[0], which is
     the fence itself ("these lines describe YOU only"), and
     closes with IDENTITY_FENCE_CLOSE after the capabilities
@@ -373,7 +538,14 @@ def build_prompt(tier="mid", capabilities=None, selfvoice_path=None,
     identity line is conditional inside the kernel (said only
     when somebody asks who Wren is), never the always-on
     first line."""
-    lines = kernel_lines(app_name, nickname=nickname)
+    if self_gender is None:
+        # The stored choice, read through the existing API —
+        # None when the store cannot be read, which adds no
+        # line. The talk paths pass nothing here, so this read
+        # is what carries a stored choice into the kernel.
+        self_gender = _stored_self_gender(base)
+    lines = kernel_lines(app_name, nickname=nickname,
+                         self_gender=self_gender)
     voice = learned_voice(selfvoice_path)
     if voice:
         lines.append("How you sound (learned from the owner): "
@@ -402,9 +574,10 @@ def build_prompt(tier="mid", capabilities=None, selfvoice_path=None,
 
 def prompt_with_persona(prompt, tier="mid", capabilities=None,
                         selfvoice_path=None, app_name="Wren",
-                        nickname=None):
+                        nickname=None, self_gender=None, base=None):
     """The owner's message with the kernel prepended."""
     kernel = build_prompt(tier=tier, capabilities=capabilities,
                           selfvoice_path=selfvoice_path,
-                          app_name=app_name, nickname=nickname)
+                          app_name=app_name, nickname=nickname,
+                          self_gender=self_gender, base=base)
     return kernel + "\n\n" + (prompt or "")

@@ -17,7 +17,7 @@ sys.path.insert(0, str(BASE))
 
 # Version title. Bunny's rule (2026-11-07): every Wren build is titled
 # "WREN Vn pc" -- bump the number on every new build (V1, V2, ...).
-VERSION = "Wren V40.9"
+VERSION = "Wren V40.10"
 from tools import brain, chemistry, engineering, physics, security, workbench
 from tools import sdr as sdrmod
 from tools import signals as sigmod
@@ -106,6 +106,26 @@ _DEFAULT_SWITCHES = {
     # OFF. The Master switch stops the whole mode; voice_session
     # still gates listening overall.
     "watch_and_listen": False,
+    # --- save pictures Wren wants to remember (V40.10, Bunny
+    # Dec 7 ~22:37 CST): Wren can save a picture of the screen
+    # or the camera when it (or the owner) decides it is worth
+    # remembering, with a label saying why. Deliberate saves
+    # only — never continuous recording. Default OFF.
+    "save_pictures": False,
+    # --- stream replies (V40.10): "auto" (default) / "on" /
+    # "off" — a stored string, not a checkbox switch (see
+    # gui/switches_info.py).
+    "stream_replies": "auto",
+    # --- initiative (V40.10): Wren acts on its own ideas.
+    # Default OFF.
+    "initiative": False,
+    # --- reach out (V40.10): Wren contacts people on its own
+    # initiative. Default OFF.
+    "reach_out": False,
+    # --- money actions (V40.10, real-companion rule, Bunny
+    # Dec 7 ~23:22 CST): Wren can control money and financial
+    # stuff when Bunny asks. Default OFF.
+    "money_actions": False,
     # --- avatar (V5 base, avatar worker) ---
     "avatar": True, "avatar_motion": True, "avatar_size": "half",
     # --- avatar variant (V37): "new" (default) or "signal" —
@@ -1645,6 +1665,32 @@ def _handle_command_turn_inner(text, store, people, profile, day, s,
                     _src, dest_dir=BASE / "saved-pictures")
                 return _msg
             return _reply
+        # Saved pictures Wren wants to remember (V40.10):
+        # "remember this", "save a picture of the screen",
+        # "what pictures have you saved", "delete the picture
+        # of X", "don't delete X" — the door answers, or None
+        # and the turn carries on to the brain.
+        from tools import saved_pictures as _savedmod
+        _saved_reply = _savedmod.handle_chat_turn(
+            text, switches=s, base=BASE)
+        if _saved_reply is not None:
+            return _saved_reply
+        # Message delivery (V40.10): "tell <name> <words>"
+        # stores a message for later delivery, "what messages
+        # are waiting?" lists them, "don't deliver that message
+        # to <name>" records the decline — the door answers, or
+        # None and the turn carries on to the brain.
+        from tools import message_delivery as _msgmod
+        try:
+            from tools import speaker as _speakermod
+            _owner_names = _speakermod.owner_names(people)
+        except Exception:
+            _owner_names = []
+        _msg_reply = _msgmod.handle_chat_turn(
+            text, switches=s, base=BASE, speaker_name=speaker,
+            owner_names=_owner_names)
+        if _msg_reply is not None:
+            return _msg_reply
         from tools import video_maker as videomod
         video_reply = videomod.handle_chat_turn(
             text, base=BASE, progress=lambda line: print(line))
@@ -3346,6 +3392,35 @@ def cmd_talk(a):
             _situation_block = _dsmod.situation_text(base=BASE)
         except Exception:
             _situation_block = ""
+        # Day ahead (V40.10, Gate 4): one line — the next
+        # event only ("Next: dentist, 2pm") — in the trimmable
+        # context region beside the situation, shedding before
+        # kernel/request like any other context line. Empty
+        # when there is nothing next. Guarded.
+        try:
+            from tools import calendar as _calmod
+            _day_ahead = _calmod.day_ahead_line(base=BASE)
+        except Exception:
+            _day_ahead = ""
+        # Looking out for Bunny (V40.10, human-like idea 8):
+        # one plain care line when her words say she is tired,
+        # upset, or confused — a fact for the brain, never
+        # words to read out. Empty when there is no signal.
+        # Guarded.
+        try:
+            from tools import care as _caremod
+            _care_line = _caremod.care_line(a.text)
+        except Exception:
+            _care_line = ""
+        # Shared moments (V40.10, human-like idea 5): the
+        # most recent shared story, as one "remember when..."
+        # line. Empty when there is no shared moment yet.
+        # Guarded.
+        try:
+            from tools import shared_moments as _smmod
+            _story_line = _smmod.story_line(base=BASE)
+        except Exception:
+            _story_line = ""
         # User model (Nov 21, deeper understanding, direction
         # 1): relationships + past corrections, from the people
         # book and the corrections log. Guarded.
@@ -3386,7 +3461,7 @@ def cmd_talk(a):
                                           style=_style,
                                           app_name=fm.app_name(store),
                                           nickname=fm.app_nickname(store))
-        prompt = _kernel + ("\n\n" + _profile_block if _profile_block else "") + ("\n\n" + _situation_block if _situation_block else "") + ("\n\n" + _user_model_block if _user_model_block else "") + ("\n\n" + _prefs_block if _prefs_block else "") + ("\n\n" + _trust_block if _trust_block else "") + "\n\n" + prompt
+        prompt = _kernel + ("\n\n" + _profile_block if _profile_block else "") + ("\n\n" + _situation_block if _situation_block else "") + ("\n\n" + _day_ahead if _day_ahead else "") + ("\n\n" + _care_line if _care_line else "") + ("\n\n" + _story_line if _story_line else "") + ("\n\n" + _user_model_block if _user_model_block else "") + ("\n\n" + _prefs_block if _prefs_block else "") + ("\n\n" + _trust_block if _trust_block else "") + "\n\n" + prompt
     except Exception:
         pass
     # Do-channel observation (V36): something the do-channel
@@ -3461,6 +3536,53 @@ def cmd_talk(a):
                           % (p["parts"], p["words"], when),
                           file=sys.stderr, flush=True)
 
+            # Message delivery (V40.10): undelivered messages
+            # for the person speaking, and for the owner at
+            # conversation start, go at the TOP of the brain's
+            # prompt — prepended last, so no later block
+            # rebuilds over them, and never through general
+            # retrieval (which leaked Violet's message to Sam
+            # in the Dec 7 test). The shown entries are settled
+            # against the reply below, once it is final.
+            _delivery_block, _delivery_shown = "", []
+            try:
+                from tools import message_delivery as _mdmod
+                _delivery_block, _delivery_shown = \
+                    _mdmod.delivery_for_turn(
+                        a.text, speaker_name=_trust_speaker,
+                        speaker_is_owner=talker.is_owner(),
+                        base=BASE,
+                        owner_names=speakermod.owner_names(people))
+            except Exception:
+                _delivery_block, _delivery_shown = "", []
+            if _delivery_block:
+                prompt = _delivery_block + "\n\n" + prompt
+            # Already-did-it door (V40.10): same shape as the GUI
+            # chat path — has Wren already done this same thing,
+            # for the owner, in this same situation, inside the
+            # hour, and did it work? Then the brain gets the
+            # fact (1 line, stashed at the top of the prompt)
+            # and phrases the answer in its own words instead
+            # of doing it again. An uncertain match is phrased
+            # as a question. An explicit redo bypasses the door.
+            # The door is a prompt fact, never a refusal.
+            try:
+                from tools import action_ledger as _ledgermod
+                _redo = bool(
+                    re.search(
+                        r"\b(do it again|again|one more time|redo|"
+                        r"repeat (that|it|that one))\b",
+                        a.text, re.I))
+                _status, _entry = _ledgermod.already_did(
+                    base=BASE, action=a.text, canonical=a.text,
+                    for_whom="owner", context=a.text, force=_redo)
+                if _status in ("match", "uncertain"):
+                    _fact = _ledgermod.stash_fact(
+                        _entry, uncertain=(_status == "uncertain"))
+                    if _fact:
+                        prompt = _fact + "\n\n" + prompt
+            except Exception:
+                pass
             g = brain.generate("chat", prompt,
                                on_progress=_talk_progress,
                                allow_request_split=True)
@@ -3628,6 +3750,18 @@ def cmd_talk(a):
             reply_text = fm.append_letter_provenance(
                 reply_text, letter_rows,
                 owner=fm.owner_name(people, store))
+            # Message delivery (V40.10): settle the messages
+            # shown in this turn's prompt against the final
+            # reply — said it means delivered (once-only,
+            # ledgered); a plain refusal to pass it on means
+            # declined, with the reason from the reply itself;
+            # anything else stays waiting.
+            try:
+                from tools import message_delivery as _mdmod
+                _mdmod.settle_after_reply(
+                    reply_text, _delivery_shown, base=BASE)
+            except Exception:
+                pass
             print(reply_text)
             try:
                 if switches().get("project_note_extract") and \
@@ -3826,6 +3960,23 @@ def cmd_talk(a):
                           else " ".join(a.text or []))
             _dsmod.record_talk_turn(
                 _talk_text, reply_text, base=BASE)
+        except Exception:
+            pass
+        # Action ledger (V40.10): same proof as the GUI — a real
+        # model answer is one thing Wren did, so the
+        # already-did-it door can match a repeat of the same ask
+        # later. One record per reply; the request text is the
+        # context, matching the do-channel writer's context for
+        # the same ask.
+        try:
+            from tools import action_ledger as _ledgermod
+            _talk_text = (a.text if isinstance(a.text, str)
+                          else " ".join(a.text or []))
+            _ledgermod.record(
+                base=BASE, action="talk reply",
+                canonical=reply_text, said=reply_text, did="spoke",
+                for_whom="owner", context=_talk_text,
+                source="asked", outcome="ok")
         except Exception:
             pass
     return 0
@@ -4735,7 +4886,7 @@ def cmd_reminders(a):
     else:
         items = res or []
     try:
-        due = remindmod.due_now(items)
+        due = remindmod.due_now(items, base=BASE)
     except Exception:
         due = []
     for item in due:

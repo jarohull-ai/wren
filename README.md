@@ -4,7 +4,7 @@
 
 If you have ever wanted an AI that could talk to you while you play video games, or play games with you, or watch a movie on your computer and talk to you about the movie at the same time — that is what Wren is for.
 
-If you came here looking for an **AI pet**, a **local AI companion**, a **robot friend**, or a **virtual companion** that actually lives on your machine instead of in somebody else's cloud — this is it. Wren is a companion that keeps you company and a friend that does real work beside you. And one day, it will be able to drive a robot body of its own.
+If you came here looking for an **AI pet**, a **local AI companion**, a **robot friend**, or a **virtual companion** that actually lives on your machine instead of in somebody else's cloud — this is it. Wren is a companion that keeps you company and a friend that does real work beside you. And it can drive a robot body of its own — any body, from a toy to industrial equipment, from the same room or from anywhere.
 
 > **Wren is free while it is still in testing and development.** Anybody who wants to can download it, test it, and help find bugs or suggest improvements. If you think you could help work out the bugs and perfect the design, I would love to hear from you and have you join the project.
 
@@ -38,7 +38,7 @@ Most AI companions are a chat window on top of a cloud model. Wren is built the 
 ## What Wren can do
 
 - **Talk and listen — voice in and out.** Real voice conversation, with live listening. Best with headphones.
-- **See what is on your screen, and through a camera.** Real-time vision (screen and camera) alongside picture-at-a-time, with a switch to choose.
+- **See what is on your screen, and through a camera — including you.** Real-time vision (screen and camera) alongside picture-at-a-time, with a switch to choose. Wren can see you through the camera and interact with you while you do things, like a person in the room.
 - **Remember you.** Forever memory — Wren remembers facts, opinions, people you tell it about, and your conversations. Corrections supersede old facts instead of deleting them, so it learns from being corrected.
 - **Think on its own.** Wren has a heartbeat: every few minutes it looks at its lists and its memories and thinks about them — what it needs to do, whether it is actually doing it — and it can bring a thought up to you when it wants to.
 - **Do tasks in the background while talking to you.** Give Wren a job (write a paper, work through a list) and keep talking to it — it does the work and answers you at the same time, and finishes the job.
@@ -48,7 +48,7 @@ Most AI companions are a chat window on top of a cloud model. Wren is built the 
 - **Run one brain or three at once.** Brain 1 is the main talker. Brains 2 and 3 are optional extras that let Wren do more than one thing at a time. One file can fill all three slots (they take turns on one server), or three different models can run truly at the same time.
 - **Adapt when things change.** If a file moved, a program closed mid-task, a step failed, or a fact changed mid-plan, Wren notices, says so plainly, and finds another way — instead of carrying on with the old plan or inventing something.
 - **Never drop your messages.** Messages typed while Wren is talking, thinking, or doing a task wait in a queue and get answered in order — nothing is lost, even if you send several at once.
-- **Built to one day live in a robot body.** Wren is designed so that the same companion could one day control a physical robot body over Wi-Fi — a seated companion that can wave, hold your hand, and watch a movie with you. That is the next frontier, and the research for it is already underway.
+- **Control any robot body — from a toy to industrial equipment.** Wren can control a robot body of any shape and any size, from a toy robot to an industrial arm, and do it from the same room or from anywhere. It learns the body, sees through its cameras, hears through its microphones, speaks through its speakers, and uses all of its sensors.
 
 ---
 
@@ -74,7 +74,7 @@ Wren is designed to run in real time on a very powerful PC — a strong CPU, ple
 
 **The easy way — the installer:**
 
-1. Download the latest release (`wren-v40.9-pc-linux.zip`) from the [Releases](https://github.com/bunnyxoii/wren/releases) page — or clone this repo and run the installer inside it.
+1. Download the latest release (`wren-v40.10-pc-linux.zip`) from the [Releases](https://github.com/bunnyxoii/wren/releases) page — or clone this repo and run the installer inside it.
 2. Unzip it and run the installer. It offers to fetch the starter brain and the small memory models for you.
 3. Start Wren, pick your brain in the Models tab, and talk to it.
 
@@ -133,6 +133,19 @@ These are the models Wren was tested with. They are examples, not requirements �
 - Qwen 4B abliterated — https://huggingface.co/mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF
 - DeepSeek-R1-Distill-Qwen 7B Uncensored — https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF
 
+**Voice (real-time)** — for hearing you and talking back:
+- Listening — Vosk small-en-us-0.15, included in the repo (`models/vosk-model-small-en-us-0.15/`) — tested Dec 7, heard 25 of 27 words
+- Speaking — Piper lessac-medium voice, included in the repo (`voices/en_US-lessac-medium.onnx`)
+
+**Programming** — for writing and running code:
+- Qwen2.5-Coder 7B abliterated (4.68 GB) — tested Dec 8, wrote and ran code — https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-abliterated-GGUF
+
+**Picture (image generation)** — for making pictures:
+- SD Turbo — the picture model Wren is set up for (weights are a separate download, not in the repo and not run in the live tests yet) — https://huggingface.co/stabilityai/sd-turbo
+
+**Security (pen testing)** — for security work on authorised targets:
+- The uncensored chat brains above (Dolphin 8B, Qwen 4B, R1 7B) are what Wren uses for security work — they never refuse, so they can read tool output and explain lab findings. The dedicated Security slot is Dolphin3-Cyber 8B — https://huggingface.co/RavichandranJ/Dolphin3-Cyber-8B-GGUF
+
 **Memory** (the small models that power remembering):
 - Embedder — all-MiniLM-L6-v2 — https://huggingface.co/second-state/All-MiniLM-L6-v2-Embedding-GGUF
 - Reranker — ms-marco MiniLM — https://huggingface.co/toolittlecakes/ms-marco-MiniLM-L6-v2-Q8_0-GGUF
@@ -185,7 +198,7 @@ That installs pytest (pinned in `requirements-dev.txt`) and runs the suite from 
 - `SWITCHES_AND_FEATURES.md` — every switch and what it allows
 - `DESIGN.md`, `BOUNDARIES.md` — how Wren is designed, and what it will not do
 
-**Version:** V40.9 (December 2026). Every version update replaces the old content here, so this repo always holds the newest version with all fixes.
+**Version:** V40.10 (December 2026). Every version update replaces the old content here, so this repo always holds the newest version with all fixes.
 
 ---
 

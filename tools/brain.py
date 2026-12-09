@@ -342,6 +342,27 @@ def fit_prompt_to_budget(prompt, context, output_reserve,
     reason. The token estimate is the same rough chars/4 the
     runner uses as its guard, never a claimed count.
 
+    V40.10 compress-instead-of-drop: lines that would have been
+    dropped are folded into a short summary (oldest first) by
+    tools/context_compress.py, and the summary stays in the
+    prompt — with a plain line saying the older context was
+    compressed, so the brain knows it is reading a summary, not
+    the full text. Nothing is lost silently: the exact original
+    lines live on in the chat log / forever memory, and the
+    summary's range id points back at them. The summary itself
+    costs budget, so more lines may be folded than the old
+    dropper dropped — but the gist of every folded line is what
+    the summary carries, oldest first, hard-capped. The owner's
+    request is still never dropped and never shortened HERE, and
+    the kernel is still the last thing to go, never the first:
+    lines still pop from the end of the context (nearest the
+    request) first, so the memory rows fold before the project
+    note, the project note before the profile, the profile
+    before the persona kernel. When even the summary plus the
+    request does not fit, the prompt is returned unchanged and
+    the runner refuses honestly, as before — the compressor
+    never fakes room that is not there.
+
     margin (research note #34, fixer #3) is the tier's trim
     fraction — 0.90 on phone, 0.95 on small, 1.0 elsewhere
     (see TIER_MARGIN): the trimmer aims at margin * the
@@ -384,11 +405,49 @@ def fit_prompt_to_budget(prompt, context, output_reserve,
         return prompt
     head, tail = prompt.rsplit("\n\n", 1)
     lines = head.split("\n")
+    dropped = []
     while lines and est("\n".join(lines) + "\n\n" + tail) > budget:
-        lines.pop()
-    candidate = ("\n".join(lines) + "\n\n" + tail) if lines else tail
-    if est(candidate) <= budget:
-        return candidate
+        dropped.append(lines.pop())
+    if not dropped:
+        return prompt
+    # V40.10: fold the dropped lines into a summary (oldest
+    # first) instead of losing them silently. The summary is
+    # inserted where the dropped lines were — at the end of the
+    # kept head, just before the request — and it costs budget
+    # itself, so more lines may be folded until kept + summary
+    # + request fits. A compressor that cannot be imported (or
+    # returns no summary) degrades to the old drop shape, never
+    # to a crash.
+    try:
+        from tools import context_compress as _cc
+    except Exception:
+        _cc = None
+
+    def _with_summary(kept_lines, dropped_oldest):
+        plain = ("\n".join(kept_lines) + "\n\n" + tail) \
+            if kept_lines else tail
+        if _cc is None or not dropped_oldest:
+            return plain
+        summary = _cc.compress_lines(dropped_oldest, budget * 4)
+        text = (summary or {}).get("text") or ""
+        if not text:
+            return plain
+        if kept_lines:
+            return "\n".join(kept_lines) + "\n" + text + "\n\n" + tail
+        return text + "\n\n" + tail
+
+    while True:
+        candidate = _with_summary(lines, dropped[::-1])
+        if est(candidate) <= budget:
+            return candidate
+        if not lines:
+            break
+        dropped.append(lines.pop())
+    # Even the summary plus the request does not fit: the
+    # request alone, when it fits (the old shape), else the
+    # prompt unchanged for the runner to refuse honestly.
+    if est(tail) <= budget:
+        return tail
     return prompt
 
 
@@ -2179,6 +2238,28 @@ def generate(task, prompt, models_dir=None, max_tokens=None,
             pass
         out = ollama.generate(picked["model"], _framed,
                               max_tokens=reserve)
+        # A reasoning model's private thinking must never reach
+        # the owner: the chat reply is stripped of <think>
+        # markup here (see tools/say_it.strip_reasoning_tags).
+        # A reply that was ALL thinking is an honest failure,
+        # not a fake reply — the caller falls back to a rule
+        # reply. (V40.10 — the chat-path think filter. The
+        # label path already strips it in tools/say_it.py.)
+        if task == "chat" and isinstance(out, dict) \
+                and out.get("ok") and out.get("text"):
+            try:
+                from tools import say_it as _sayit
+                _cleaned = _sayit.strip_reasoning_tags(out["text"])
+                if _cleaned:
+                    out["text"] = _cleaned
+                else:
+                    out["ok"] = False
+                    out["text"] = ""
+                    out["error"] = ("The brain's reply was all private "
+                                    "thinking — nothing was said, and no "
+                                    "reply was faked in its place.")
+            except Exception:
+                pass
         out["route"] = ollama_route
         out["guide"] = _guide
         out["multimodel"] = {
@@ -2307,6 +2388,28 @@ def generate(task, prompt, models_dir=None, max_tokens=None,
                           "is still saved in memory."
                           % (r["model"], model_path, e)),
                 "route": r}
+    # A reasoning model's private thinking must never reach the
+    # owner: the chat reply is stripped of <think> markup here,
+    # in the one place every chat path passes through (GUI chat,
+    # CLI talk, voice). The label path already strips it in
+    # tools/say_it.py; this is the chat path (V40.10). A reply
+    # that was ALL thinking is an honest failure, not a fake
+    # reply — the caller falls back to a rule reply.
+    if task == "chat" and isinstance(out, dict) and out.get("ok") \
+            and out.get("text"):
+        try:
+            from tools import say_it as _sayit
+            _cleaned = _sayit.strip_reasoning_tags(out["text"])
+            if _cleaned:
+                out["text"] = _cleaned
+            else:
+                out["ok"] = False
+                out["text"] = ""
+                out["error"] = ("The brain's reply was all private "
+                                "thinking — nothing was said, and no "
+                                "reply was faked in its place.")
+        except Exception:
+            pass
     if split_note is not None and out.get("ok") and out.get("text"):
         out["text"] = split_note + "\n\n" + out["text"]
         out["request_split"] = True
@@ -2317,6 +2420,128 @@ def generate(task, prompt, models_dir=None, max_tokens=None,
         "mode": "single", "heavy_task": task in HEAVY_TASKS,
         "why_reasoning": task in WHY_TASKS,
         "reason": _single_reason(task, force_single, switched_off)}
+    return out
+
+
+def generate_stream(task, prompt, on_sentence, job_id=None,
+                      models_dir=None, max_tokens=None,
+                      temperature=None):
+    """Streaming twin of generate() for live voice replies:
+    complete sentences reach the caller through
+    on_sentence(sentence, job_id) as they finish, while the
+    brain is still generating the next one — so Wren starts
+    speaking seconds sooner instead of waiting for the whole
+    reply. Single-model llama path only: no multi-model
+    critic, no reasoning decomposition, no Ollama/GPT4All —
+    those are whole-reply by design, and a critic pass would
+    hold the first sentence back until the whole reply was
+    judged. A turn that needs them (a heavy task, or an
+    install on another runner) gets an honest error here and
+    the caller falls back to the whole-reply generate().
+    The same route, prompt fit, and guide steering as
+    generate()'s single-model path, and the same ok/error
+    shape plus "streamed": True and "sentences_spoken". A
+    reasoning model's <think> markup is stripped by the
+    runner's split-tag-safe filter before it can reach a
+    sentence; the merged text is stripped again here, the
+    same as generate() does, so a reply that was all private
+    thinking is an honest failure, not a fake reply.
+    Reflection is skipped in stream mode by construction —
+    it lives in the typed chat/CLI paths, never in the voice
+    loop — and the skip is the brief's option A: per-sentence
+    guards (the identity guard, applied per sentence by the
+    caller in tools/voice.py) run inline instead."""
+    if not callable(on_sentence):
+        return {"ok": False,
+                "error": "Streaming needs an on_sentence callback — "
+                         "none was given, so nothing was generated."}
+    if local_runner(models_dir) == "gpt4all":
+        return {"ok": False,
+                "error": "Streaming needs the llama runner — this "
+                         "install uses GPT4All, which generates "
+                         "whole replies only. The whole-reply path "
+                         "still works.",
+                "route": None}
+    try:
+        r = route(task, models_dir)
+    except Exception as e:
+        return {"ok": False,
+                "error": ("I could not check which brain model to use "
+                          "(%s) — carrying on without a brain." % e),
+                "route": None}
+    if r["model"] is None:
+        return {"ok": False, "error": r["status"], "route": r}
+    from tools import runner
+    model_path = Path(r["on_disk"]["path"])
+    reserve = r["output_reserve"]
+    if max_tokens is not None:
+        reserve = min(reserve, int(max_tokens))
+    try:
+        framed = apply_why_frame(task, prompt)
+        fitted = fit_prompt_to_budget(
+            framed, r["context"], reserve,
+            overhead_chars=runner.prompt_overhead_tokens(),
+            margin=tier_margin(r.get("tier")))
+        _guide = {"tone": None, "swearing": None, "dearest": [],
+                  "inject": False, "inject_text": ""}
+        try:
+            from tools import self_guide as _guidemod
+            from tools import persona as _personamod
+            _ktier = _personamod.kernel_tier(r.get("tier"))
+            _tail = fitted.rsplit("\n\n", 1)[-1] if "\n\n" in fitted \
+                else fitted
+            _guide = _guidemod.steer(_tail, tier=_ktier)
+            if task == "chat" and _guide.get("inject"):
+                _block = _guidemod.injection_block(_tail, _ktier)
+                if _block and "\n\n" in fitted:
+                    _head, _rest = fitted.split("\n\n", 1)
+                    _with = _head + "\n\n" + _block + "\n\n" + _rest
+                    _budget_tokens = (int(r["context"] - reserve)
+                                      - runner.prompt_overhead_tokens())
+                    if len(_with) // 4 <= _budget_tokens:
+                        fitted = _with
+        except Exception:
+            pass
+        out = runner.generate_with_server_stream(
+            model_path, fitted, r["context"], reserve,
+            temperature=(0.7 if temperature is None else temperature),
+            on_sentence=on_sentence, job_id=job_id)
+        if isinstance(out, dict) and "backend" not in out:
+            out["backend"] = "llama"
+    except Exception as e:
+        return {"ok": False,
+                "error": ("The brain model %s (%s) could not answer "
+                          "(%s) — nothing was generated, and the turn "
+                          "is still saved in memory."
+                          % (r["model"], model_path, e)),
+                "route": r}
+    # The merged text is already think-stripped by the
+    # runner's filter; strip again here, the same as
+    # generate() does, so a reply that was all private
+    # thinking is an honest failure, not a fake reply.
+    if task == "chat" and isinstance(out, dict) and out.get("ok") \
+            and out.get("text"):
+        try:
+            from tools import say_it as _sayit
+            _cleaned = _sayit.strip_reasoning_tags(out["text"])
+            if _cleaned:
+                out["text"] = _cleaned
+            else:
+                out["ok"] = False
+                out["text"] = ""
+                out["error"] = ("The brain's reply was all private "
+                                "thinking — nothing was said, and no "
+                                "reply was faked in its place.")
+        except Exception:
+            pass
+    out["route"] = r
+    out["guide"] = _guide
+    out["multimodel"] = {
+        "mode": "single", "heavy_task": task in HEAVY_TASKS,
+        "why_reasoning": task in WHY_TASKS,
+        "reason": "stream mode is single-model by design — a "
+                  "critic pass would hold the first sentence back "
+                  "until the whole reply was judged."}
     return out
 
 

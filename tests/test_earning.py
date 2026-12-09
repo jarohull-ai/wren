@@ -95,6 +95,11 @@ def test_level_grants_nothing(tmp_path):
     # The level is a record, never a gate: a level-0 type still
     # runs unattended when the switch is ON, and a level-4 type
     # still asks when it is OFF. resolve() is untouched.
+    # V40.10: the costly action here is "delete", not "buy" —
+    # "buy" is now a money action and routes to the money door
+    # (which asks when the money switch is off or the amount
+    # is unverified), so it can no longer test the level
+    # premise. The level still never gates either way.
     base = tmp_path
     _clean_runs("morning-briefing", 10, base)
     perm.register_level3_candidate("morning-briefing", base=base)
@@ -106,21 +111,21 @@ def test_level_grants_nothing(tmp_path):
     on = {"master": True,
           "automation": True, "unattended": True}
     verdict = perm.resolve(
-        {"tool": "buy", "text": "buy the flour"},
+        {"tool": "delete", "text": "delete the file"},
         job_id="j1", switches=on, base=base,
         job_type="morning-briefing")
     assert verdict["verdict"] == "allow"
     # And a level-0 type with the switch ON is allowed too —
     # earned or not (Bunny, Nov 11 ~23:57).
     verdict = perm.resolve(
-        {"tool": "buy", "text": "buy a new thing"},
+        {"tool": "delete", "text": "delete the draft"},
         job_id="j2", switches=on, base=base, job_type="brand-new")
     assert verdict["verdict"] == "allow"
     assert earning.level_for("brand-new", base=base) == 0
     # Switch OFF: the level-4 type asks like any other.
     off = dict(on, unattended=False)
     verdict = perm.resolve(
-        {"tool": "buy", "text": "buy the flour"},
+        {"tool": "delete", "text": "delete the file"},
         job_id="j3", switches=off, base=base,
         job_type="morning-briefing")
     assert verdict["verdict"] == "ask"

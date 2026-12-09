@@ -1119,5 +1119,146 @@ class MultipartLiveTestCase(unittest.TestCase):
         self._assert_multipart(out, "dolphin-8b")
 
 
+class ContinuationCompressionTestCase(unittest.TestCase):
+    """V40.10 compress-instead-of-drop in the continuation loop:
+    when the context fills mid-reply, the oldest turns fold into
+    a summary to free room, and the reply continues where it
+    stopped — ending after the last complete sentence, never
+    with a half sentence spoken. The real runner is never called
+    here: _post_completion is faked with scripted chunks, so
+    these tests prove the LOOP — compress, retry, join — not
+    that a model file generates text."""
+
+    # Four request lines, each one turn of a long request. The
+    # two oldest end in distinctive words ("painted red" /
+    # "painted blue") that sit past the first 100 chars, so the
+    # test can tell a folded line from its gist: the gist is
+    # carried, the full line is not.
+    REQ_L1 = ("List the shelter parts with sizes, giving the "
+              "length of each piece of wood in metres and saying "
+              "what part of the shelter it is for, starting with "
+              "the longer walls, painted red.")
+    REQ_L2 = ("Then list the shorter wall pieces the same way, "
+              "with their lengths in metres and what part of the "
+              "shelter each one is for, after the longer walls "
+              "are done, painted blue.")
+    REQ_L3 = ("Then say what the roof is made of and how it is "
+              "fixed to the top of the walls, in a full sentence "
+              "of its own at the very end of the list, please.")
+    REQ_L4 = ("Use whole sentences throughout and do not add "
+              "anything else at all beyond the parts, their "
+              "sizes, and the roof, with no extra greeting or "
+              "closing line.")
+    # A first chunk over 150 chars, cut off mid-sentence: long
+    # enough that the shortest continuation tail (150 chars) is
+    # really used, so the continuation prompt is at its biggest.
+    LONG_CHUNK1 = (
+        "- 2 pieces of wood, each 5 metres long, for the longer "
+        "walls.\n- 2 pieces of wood, each 4 metres long, for the "
+        "shorter walls.\n- 2 pieces of wood, each 3 metres long, "
+        "for the roof beams, and")
+    LONG_CHUNK2 = (
+        " 2 pieces of wood, each 2 metres long, for the roof "
+        "struts. The roof is metal.")
+
+    def _user_text(self):
+        head = ("Things I remember that may be relevant:\n"
+                "- old note one")
+        block = "\n".join([self.REQ_L1, self.REQ_L2,
+                           self.REQ_L3, self.REQ_L4])
+        return head + "\n\n" + block
+
+    def test_continuation_compresses_to_free_room_and_continues(self):
+        user_text = self._user_text()
+        # Guard the setup: the first prompt fits the 320-token
+        # budget, and the plain continuation prompt does not —
+        # without compression this turn runs out mid-reply.
+        first = runner.build_prompt(runner.SYSTEM_PROMPT, user_text)
+        self.assertLessEqual(len(first) // 4, 832 - 512)
+        plain, plain_err = runner._continuation_prompt(
+            user_text, self.LONG_CHUNK1, 832, 512)
+        self.assertIsNone(plain)
+        self.assertIn("does not fit", plain_err)
+        fake = FakePost([
+            _chunk(self.LONG_CHUNK1, stop_type="limit", tokens=40),
+            _chunk(self.LONG_CHUNK2, stop_type="eos", tokens=12),
+        ])
+        with mock.patch("tools.runner._post_completion", fake):
+            out = runner.generate_on_server(
+                HANDLE, user_text, context=832, output_reserve=512)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["continuations_used"], 1)
+        self.assertEqual(fake.calls, 2)
+        # The loop compressed to free room, once, and the reply
+        # continued where it stopped.
+        self.assertTrue(out.get("context_compressed"))
+        self.assertEqual(out.get("compressions_used"), 1)
+        self.assertFalse(out["ran_out_of_room"])
+        self.assertFalse(out["truncated"])
+        self.assertNotIn("ran out of room", out["text"])
+        # The reply ends after the last complete sentence: no
+        # half sentence, no trailing fragment.
+        self.assertTrue(out["text"].rstrip().endswith(
+            "The roof is metal."))
+        self.assertIn("longer walls", out["text"])
+        self.assertIn("shorter walls", out["text"])
+        self.assertIn("roof struts", out["text"])
+        # The continuation prompt carried the summary of the
+        # oldest turns plus the newest request lines, exact —
+        # and the folded lines' full text is gone from it.
+        cont_prompt = fake.prompts[1]
+        self.assertIn("[Earlier, in short:", cont_prompt)
+        self.assertIn(self.REQ_L3, cont_prompt)
+        self.assertIn(self.REQ_L4, cont_prompt)
+        self.assertNotIn("painted red", cont_prompt)
+        self.assertNotIn("painted blue", cont_prompt)
+        # And the tail of the partial answer is still the
+        # prefill, so the model resumes its own sentence.
+        self.assertTrue(cont_prompt.endswith(
+            self.LONG_CHUNK1[-150:]))
+
+    def test_continuation_runs_out_when_nothing_left_to_compress(self):
+        # A single-line request too big for the continuation
+        # prompt: there are no oldest turns to fold (the one
+        # line IS the newest ask, and it is never folded), so
+        # the loop stops honestly instead of faking room.
+        user_text = "List the shelter parts. " + "x" * 820
+        first = runner.build_prompt(runner.SYSTEM_PROMPT, user_text)
+        self.assertLessEqual(len(first) // 4, 880 - 512)
+        fake = FakePost([
+            _chunk(self.LONG_CHUNK1, stop_type="limit", tokens=40),
+        ])
+        with mock.patch("tools.runner._post_completion", fake):
+            out = runner.generate_on_server(
+                HANDLE, user_text, context=880, output_reserve=512)
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["ran_out_of_room"])
+        self.assertTrue(out["truncated"])
+        self.assertIn("ran out of room", out["text"])
+        self.assertFalse(out.get("context_compressed"))
+        self.assertEqual(out.get("compressions_used"), 0)
+        self.assertEqual(out["continuations_used"], 0)
+        self.assertEqual(fake.calls, 1)
+        self.assertIn("does not fit",
+                      out.get("ran_out_reason") or "")
+
+    def test_continuation_without_compression_needed_reports_none(self):
+        # The ordinary path is untouched: a continuation that
+        # fits needs no compression, and the result says so.
+        fake = FakePost([
+            _chunk(CHUNK1, stop_type="limit", tokens=40),
+            _chunk(CHUNK2, stop_type="eos", tokens=12),
+        ])
+        with mock.patch("tools.runner._post_completion", fake):
+            out = runner.generate_on_server(
+                HANDLE, "List the shelter parts with sizes.",
+                context=1536, output_reserve=512)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["continuations_used"], 1)
+        self.assertFalse(out.get("context_compressed"))
+        self.assertEqual(out.get("compressions_used"), 0)
+        self.assertFalse(out["ran_out_of_room"])
+
+
 if __name__ == "__main__":
     unittest.main()

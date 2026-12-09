@@ -100,7 +100,6 @@ class LastTurnDoorTestCase(unittest.TestCase):
                     "What did I ask you about the shelter?",
                     "What did I ask you about yesterday?",
                     "What did I just ask you about the shelter?",
-                    "What did you just ask me?",
                     "What is my favourite colour?",
                     "Tell me about the weather."):
                 self.assertIsNone(
