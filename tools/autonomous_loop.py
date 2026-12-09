@@ -284,31 +284,31 @@ def verify_step_deterministic(
     return True, "Deterministic PASS (no errors detected)"
 
 
-def _build_watchdog_excerpt(fp: Path, max_lines: int = 120) -> str:
-    """Format a file excerpt for the local Watchdog without cutting off mid-file sections."""
+def _build_watchdog_excerpt(fp: Path, max_lines: int = 80, max_chars: int = 2400) -> str:
+    """Format a compact, complete-outline file excerpt that always fits local 4B context."""
     lines = fp.read_text(encoding="utf-8", errors="ignore").splitlines()
     total = len(lines)
     try:
         rel = fp.relative_to(BASE)
     except Exception:
         rel = fp.name
-    if total <= max_lines:
-        return f"--- {rel} ({total} lines, complete) ---\n" + "\n".join(lines)
-    head = lines[:70]
-    tail = lines[-30:]
-    mid = lines[70:-30]
+    full_text = "\n".join(lines)
+    if total <= max_lines and len(full_text) <= max_chars:
+        return f"--- {rel} ({total} lines, complete) ---\n{full_text}"
     outline = [
-        f"  L{71 + idx}: {ln.strip()}"
-        for idx, ln in enumerate(mid)
+        f"  L{idx + 1}: {ln.strip()}"
+        for idx, ln in enumerate(lines)
         if re.match(r"^(?:#{1,3}\s+|class\s+|def\s+|async\s+def\s+)", ln.strip())
-    ][:30]
-    outline_txt = ("\n... [middle outline] ...\n" + "\n".join(outline) + "\n") if outline else "\n... [middle omitted] ...\n"
-    return (
-        f"--- {rel} ({total} lines total; showing 1-70 + outline + {total - 29}-{total}) ---\n"
-        + "\n".join(head)
-        + outline_txt
-        + "\n".join(tail)
+    ][:35]
+    head = "\n".join(lines[:25])[:1000]
+    tail = "\n".join(lines[-15:])[:650]
+    out_block = "\n".join(outline)[:700]
+    body = (
+        f"--- {rel} ({total} lines total; outline + head/tail) ---\n"
+        + (f"[Outline]\n{out_block}\n" if out_block else "")
+        + f"[Lines 1-25]\n{head}\n...\n[Last 15 lines]\n{tail}"
     )
+    return body[: max_chars + 160]
 
 
 def run_local_watchdog(
@@ -333,9 +333,9 @@ def run_local_watchdog(
         excerpts = []
         for fp in sample_files[:2]:
             if fp.is_file() and fp.suffix in (".py", ".md"):
-                excerpts.append(_build_watchdog_excerpt(fp, max_lines=120))
+                excerpts.append(_build_watchdog_excerpt(fp, max_lines=80, max_chars=2400))
         ex_block = ("\n\n" + "\n\n".join(excerpts)) if excerpts else ""
-        claimed_str = "; ".join(claimed_items) if claimed_items else "(no new checkbox marked)"
+        claimed_str = "; ".join(claimed_items)[:400] if claimed_items else "(no new checkbox marked)"
         sys_p = (
             "You are a strict, independent local Code Auditor (Watchdog). "
             "Compare what the main agent CLAIMED to complete against the REAL disk ground truth, file excerpts, and output. "
@@ -349,10 +349,10 @@ def run_local_watchdog(
         user_p = (
             f"Step {step_num}\n"
             f"Claimed completed item(s): {claimed_str}\n"
-            f"Action executed: {action}\n\n"
-            f"Real disk ground truth:\n{ground_truth}\n"
+            f"Action executed: {(action or '')[:400]}\n\n"
+            f"Real disk ground truth:\n{(ground_truth or '')[:1200]}\n"
             f"{ex_block}\n\n"
-            f"Execution output tail:\n{(result_text or '')[-900:]}"
+            f"Execution output tail:\n{(result_text or '')[-600:]}"
         )
         res = ollama.generate(model=model, user_text=user_p, system_prompt=sys_p, timeout_s=45)
         if not res.get("ok"):
