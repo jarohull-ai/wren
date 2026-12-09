@@ -202,27 +202,18 @@ def _newly_checked_items(prev_plan: str, new_plan: str) -> list[str]:
     return newly
 
 
-def _ensure_step_checked(prev_plan: str, proposed_plan: str, action: str) -> str:
-    """After a verified PASS, deterministically mark the executed `[ ]` item `[x]` if planner forgot."""
-    if not prev_plan:
-        return proposed_plan
-    if proposed_plan and (_newly_checked_items(prev_plan, proposed_plan) or plan_is_all_checked(prev_plan)):
-        return proposed_plan
-    base = proposed_plan or prev_plan
-    lines = base.splitlines()
-    unchecked_idxs = [i for i, ln in enumerate(lines) if re.match(r"^\s*-\s*\[\s\]", ln)]
-    if not unchecked_idxs:
-        return base
-    act_tokens = {w for w in re.findall(r"[a-zA-Z0-9_.-]{4,}", (action or "").lower())}
-    best_i = unchecked_idxs[0]
-    best_score = -1
-    for i in unchecked_idxs:
-        ln_tokens = {w for w in re.findall(r"[a-zA-Z0-9_.-]{4,}", lines[i].lower())}
-        score = len(act_tokens & ln_tokens)
-        if score > best_score:
-            best_score = score
-            best_i = i
-    lines[best_i] = re.sub(r"^(\s*-\s*)\[\s\]", r"\1[x]", lines[best_i], count=1)
+def _mark_verified_step(prev_plan: str) -> str:
+    """Mark only the first unchecked step after deterministic verification passes.
+
+    The planner's proposed checklist is never trusted for state transitions.  The
+    controller owns this single deterministic transition, so a model cannot mark
+    an arbitrary item or replace the backlog.
+    """
+    lines = (prev_plan or "").splitlines()
+    for i, line in enumerate(lines):
+        if re.match(r"^\s*-\s*\[\s\]", line):
+            lines[i] = re.sub(r"^(\s*-\s*)\[\s\]", r"\1[x]", line, count=1)
+            break
     return "\n".join(lines)
 
 
@@ -361,8 +352,16 @@ def verify_step_deterministic(
         if not last_summary or "failed" in last_summary[-1]:
             return False, "Test suite reported failures in step output"
 
-    newly = _newly_checked_items(prev_plan, new_plan)
-    check_text = "\n".join(newly) if newly else (action or "")
+    # Never trust checkbox changes proposed by the planner.  Inspect only the
+    # first unchecked item from the previous plan plus the concrete action.
+    # This keeps artifact discovery deterministic without allowing the model to
+    # replace the backlog or select an arbitrary completed item.
+    first_unchecked = next(
+        (ln for ln in (prev_plan or "").splitlines()
+         if re.match(r"^\s*[-*]\s*\[\s\]", ln)),
+        "",
+    )
+    check_text = f"{first_unchecked}\n{action or ''}"
     paths = _extract_workbench_paths(check_text)
 
     # Ignore read-only reference files like LAB_MISSION.md or forever_memory.py when checking new artifacts
@@ -692,7 +691,8 @@ def run_one_cycle(
 
     summary = (out.get("reply") or "")[:1000]
 
-    # Verification: Layer 1 Deterministic Gate -> Layer 2 Independent Local Watchdog (gemma3:4b)
+    # Verification is deterministic and token-free.  Models may propose or
+    # execute work, but never decide PASS/REJECT or mutate checklist state.
     ok_det, det_msg = verify_step_deterministic(prev_plan, proposed_plan, action, summary)
     if not ok_det:
         audit_note = f"REJECT — {det_msg}"
@@ -703,25 +703,8 @@ def run_one_cycle(
     _log(f"✓ {det_msg}")
     audit_note = det_msg
 
-    if is_do:
-        gt_after, changed_after = collect_workbench_ground_truth()
-        newly = _newly_checked_items(prev_plan, proposed_plan)
-        sample_files = [
-            p for p in _extract_workbench_paths("\n".join(newly) + "\n" + action)
-            if p.is_file() and p.name not in ("LAB_MISSION.md", "forever_memory.py", "test_qt_bridge.py")
-        ] or changed_after
-        ok_wd, wd_msg = run_local_watchdog(
-            step_num, newly, action, gt_after, summary, sample_files, deterministic_summary=det_msg
-        )
-        audit_note = f"{det_msg} | {wd_msg}"
-        if not ok_wd:
-            _log(f"✗ {wd_msg} (reverting [x] to [ ])")
-            append_journal(vault_dir, step_num, action, summary, audit=f"REJECT — {wd_msg}")
-            return {"ok": False, "action": action, "summary": summary, "audit": f"REJECT — {wd_msg}"}
-        _log(f"✓ {wd_msg}")
-
-    # Only commit the updated [x] plan once BOTH gates passed!
-    final_plan = _ensure_step_checked(prev_plan, proposed_plan, action)
+    # Only the deterministic controller may mark the first verified step.
+    final_plan = _mark_verified_step(prev_plan)
     if final_plan:
         write_plan(final_plan)
     append_journal(vault_dir, step_num, action, summary, audit=audit_note)

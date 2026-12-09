@@ -353,8 +353,9 @@ def test_autonomy_interval_local_vs_cloud(isolated_paths, monkeypatch: pytest.Mo
     secs, mode = qb._autonomy_sleep_seconds()
     assert secs == 180 and mode == "cloud"
 
-    # Deterministic auto-check [x] when planner forgets after verified PASS
+    # Only the deterministic controller marks the first verified step; the
+    # planner cannot choose an arbitrary checkbox or replace the backlog.
     plan = "- [x] Done step\n- [ ] Fix test_episodic_consolidator.py imports\n- [ ] Build bench_hybrid.py"
-    updated = al._ensure_step_checked(plan, plan, "DO: Fix test_episodic_consolidator.py and run pytest")
+    updated = al._mark_verified_step(plan)
     assert "- [x] Fix test_episodic_consolidator.py imports" in updated
     assert "- [ ] Build bench_hybrid.py" in updated
