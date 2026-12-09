@@ -182,6 +182,8 @@ def test_autonomous_loop_safety_and_journal(tmp_path: Path):
     assert al.is_stub_shortcut('DO: python3 -c "open(\'x.py\', \'w\').write(\'# stub\')"') is True
     assert al.is_stub_shortcut("DO: cd workbench/wren-lab && pytest") is True
     assert al.is_stub_shortcut("DO: echo hi > workbench/a.md") is True
+    assert al.is_stub_shortcut("DO: Create a quick stub for episodic_consolidator.py") is True
+    assert al.is_stub_shortcut("DO: Read LAB_MISSION.md and write full design in EXPERIMENTS.md without using any stubs.") is False
     assert al.is_stub_shortcut("DO: Implement full EpisodicConsolidator class and run pytest") is False
 
 

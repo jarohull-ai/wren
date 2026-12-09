@@ -98,7 +98,8 @@ def is_stub_shortcut(action: str) -> bool:
         return True
     if re.search(r"\bpython3?\s+-c\b", body):
         return True
-    if "stub" in body and any(k in body for k in ("create", "add", "write", "make")):
+    cleaned_neg = re.sub(r"\b(?:no|without|non|never|avoid)\b[^.,;]{0,25}\bstubs?\b", "", body)
+    if re.search(r"\b(create|add|write|make)\b[^.,;]{0,30}\bstubs?\b", cleaned_neg):
         return True
     return False
 
