@@ -718,12 +718,24 @@ def _heartbeat_context_line() -> str:
                 f"Obsidian Vault ({vdir}, {len(vnotes)} notes): " + ", ".join(n["name"] for n in vnotes[:10])
                 if vnotes else f"Obsidian Vault ({vdir}): empty"
             )
+            sw = _read_switches()
+            cap_hints = []
+            if sw.get("browser_web", False):
+                cap_hints.append(
+                    "Live Browser is ON: when the user asks for live web data (prices, news, weather, URLs), "
+                    "NEVER say you will check later — reply ONLY with [[WEB: <short search query or URL>]] so the system fetches it right now."
+                )
+            if sw.get("app_control", False):
+                cap_hints.append(
+                    "Live App/Mouse Control is ON: to list/open/focus apps or move mouse/type, reply with [[GUI: <windows|open APP|focus TITLE|move X Y|type TEXT>]]."
+                )
+            cap_part = (" " + " ".join(cap_hints)) if cap_hints else ""
             return (
                 f"[Live system heartbeat: Time {now_str}, CPU {d.get('cpu_pct', 0)}%, "
                 f"RAM {d.get('ram_used_pct', 0)}% of {d.get('ram_total_gb', 0)}GB, "
                 f"Disk {d.get('disk_used_pct', 0)}% ({d.get('disk_free_gb', 0)}GB free), "
                 f"Battery {bat}, Model {d.get('active_model') or 'none'} "
-                f"({d.get('ollama_latency_ms', 0)}ms), Alerts: {al}, {tasks_part}, {vault_part} (user can save notes via /note Title | Content or Vault tab)]\n"
+                f"({d.get('ollama_latency_ms', 0)}ms), Alerts: {al}, {tasks_part}, {vault_part} (user can save notes via /note Title | Content or Vault tab).{cap_part}]\n"
             )
     except Exception:
         pass
@@ -809,6 +821,8 @@ def _handle_web_read(arg: str) -> dict:
     import urllib.parse
     url = q if q.startswith(("http://", "https://")) else f"https://html.duckduckgo.com/html/?q={urllib.parse.quote_plus(q)}"
     t0 = time.monotonic()
+    print(json.dumps({"ok": True, "cmd": "term_start", "task": f"Web: {q}"}, ensure_ascii=False), flush=True)
+    print(json.dumps({"ok": True, "cmd": "term_line", "line": f"→ Opening {url}"}, ensure_ascii=False), flush=True)
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as p:
@@ -821,10 +835,14 @@ def _handle_web_read(arg: str) -> dict:
             finally:
                 browser.close()
         snippet = "\n".join(line.strip() for line in text.splitlines() if line.strip())[:2400]
+        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Loaded: {title or url} ({len(snippet)} chars)"}, ensure_ascii=False), flush=True)
         reply = f"**[Web · {title or url}]**\n`{url}`\n\n{snippet}"
     except Exception as exc:
+        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ Error: {exc}"}, ensure_ascii=False), flush=True)
         reply = f"[Browser error] {exc}"
-    return {"ok": True, "cmd": "chat", "reply": reply, "model": "browser", "rule_only": True, "latency_ms": round((time.monotonic() - t0) * 1000.0, 1)}
+    dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    print(json.dumps({"ok": True, "cmd": "term_end", "rc": 0, "latency_ms": dt_ms}, ensure_ascii=False), flush=True)
+    return {"ok": True, "cmd": "chat", "reply": reply, "model": "browser", "rule_only": True, "latency_ms": dt_ms}
 
 
 def _handle_gui_control(arg: str) -> dict:
@@ -911,10 +929,24 @@ def _handle_chat(text: str) -> dict:
         if ctx:
             _runner.SYSTEM_PROMPT = orig_sys + "\n" + ctx
         res = gui_chat.chat_turn(text)
+        reply = res.get("reply") or ""
+        import re as _re
+        m_web = _re.search(r"\[\[WEB:\s*(.+?)\]\]", reply)
+        m_gui = _re.search(r"\[\[GUI:\s*(.+?)\]\]", reply)
+        if m_web and _read_switches().get("browser_web", False):
+            web_res = _handle_web_read(m_web.group(1).strip())
+            followup = (
+                f"User asked: {text}\n\nLive web result:\n{web_res.get('reply', '')}\n\n"
+                "Answer the user concisely in their language using this live web data."
+            )
+            res = gui_chat.chat_turn(followup)
+            reply = res.get("reply") or web_res.get("reply") or ""
+        elif m_gui and _read_switches().get("app_control", False):
+            gui_res = _handle_gui_control(m_gui.group(1).strip())
+            reply = gui_res.get("reply") or reply
     finally:
         _runner.SYSTEM_PROMPT = orig_sys
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
-    reply = res.get("reply") or ""
     _append_chat_history(stripped, reply)
     if reply and _read_switches().get("voice", False):
         _speak_async(reply)
