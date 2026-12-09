@@ -23,6 +23,7 @@ class WrenModel : public DashboardModel {
     Q_PROPERTY(QVariantList switchesList READ switchesList NOTIFY stateChanged)
     Q_PROPERTY(QVariantList memoriesList READ memoriesList NOTIFY stateChanged)
     Q_PROPERTY(QVariantList tasksList READ tasksList NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList apiProviders READ apiProviders NOTIFY stateChanged)
     Q_PROPERTY(QString lastReply READ lastReply NOTIFY replyReceived)
     Q_PROPERTY(QUrl avatarWelcomeUrl READ avatarWelcomeUrl CONSTANT)
     Q_PROPERTY(QUrl avatarIdleUrl READ avatarIdleUrl CONSTANT)
@@ -62,6 +63,7 @@ public:
     QVariantList switchesList() const { return m_switchesList; }
     QVariantList memoriesList() const { return m_memoriesList; }
     QVariantList tasksList() const { return m_tasksList; }
+    QVariantList apiProviders() const { return m_apiProviders; }
     QString lastReply() const { return m_lastReply; }
     QUrl avatarWelcomeUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_welcome.gif")); }
     QUrl avatarIdleUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_idle.gif")); }
@@ -87,6 +89,15 @@ public:
 
     Q_INVOKABLE void setVoice(const QString &voice) {
         sendJson(QJsonObject{{"cmd", "set_voice"}, {"voice", voice}});
+    }
+
+    Q_INVOKABLE void addApiKey(const QString &key) {
+        if (key.trimmed().isEmpty()) return;
+        sendJson(QJsonObject{{"cmd", "add_api_key"}, {"key", key.trimmed()}});
+    }
+
+    Q_INVOKABLE void removeApiKey(const QString &provider) {
+        sendJson(QJsonObject{{"cmd", "remove_api_key"}, {"provider", provider}});
     }
 
     Q_INVOKABLE void testVoice(const QString &voice) {
@@ -241,6 +252,7 @@ private:
         m_recVoices = o.value("recommended_voices").toArray().toVariantList();
         m_memoriesList = o.value("memories").toArray().toVariantList();
         m_tasksList = o.value("tasks").toArray().toVariantList();
+        m_apiProviders = o.value("api_providers").toArray().toVariantList();
 
         m_switchesList.clear();
         const QJsonObject sw = o.value("switches").toObject();
@@ -338,6 +350,7 @@ private:
     QVariantList m_switchesList;
     QVariantList m_memoriesList;
     QVariantList m_tasksList;
+    QVariantList m_apiProviders;
     QString m_lastReply;
     double m_lastChatMs = 0.0;
     bool m_busy = false;

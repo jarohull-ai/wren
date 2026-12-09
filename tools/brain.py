@@ -2124,6 +2124,18 @@ def generate(task, prompt, models_dir=None, max_tokens=None,
         return {"ok": False, "error": b, "route": None}
     if backend == "llama" and ollama_model is None and grammar is None:
         env_ollama = os.environ.get("WREN_OLLAMA_MODEL", "").strip()
+        if env_ollama.startswith("api:"):
+            from tools import cloud_api, runner as _runner
+            out = cloud_api.generate(
+                env_ollama,
+                prompt,
+                system_prompt=_runner.SYSTEM_PROMPT,
+                max_tokens=max_tokens or 1024,
+                temperature=temperature if temperature is not None else 0.7,
+            )
+            out["route"] = route(task, models_dir)
+            out["guide"] = {"tone": None, "swearing": None, "dearest": [], "inject": False, "inject_text": ""}
+            return out
         if env_ollama:
             backend = "ollama"
             ollama_model = env_ollama

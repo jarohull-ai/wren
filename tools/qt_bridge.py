@@ -242,6 +242,24 @@ def _build_recommendations(installed_models: list, total_ram: float, active_mode
                 "active": mid == active_model,
             })
 
+    # Append configured Cloud API models (auto-detected from self/api_keys.json)
+    try:
+        from tools import cloud_api
+        for prov_info in cloud_api.list_configured():
+            for spec in prov_info["models"]:
+                llms.append({
+                    "id": spec,
+                    "label": f"{prov_info['label']} · {spec.split(':', 2)[-1]}",
+                    "ram_gb": 0.0,
+                    "lang": "PL / EN",
+                    "role": f"Cloud API ({prov_info['masked']})",
+                    "fit": "CLOUD",
+                    "installed": True,
+                    "active": spec == active_model,
+                })
+    except Exception:
+        pass
+
     installed_voices = set()
     if VOICES_DIR.exists():
         for p in VOICES_DIR.glob("*.onnx"):
@@ -417,6 +435,11 @@ def _handle_heartbeat() -> dict:
     memories = _read_live_memories(50)
     tasks_list = _read_tasks()
     rec_llms, rec_voices = _build_recommendations(models, ram_total, active)
+    try:
+        from tools import cloud_api
+        api_providers = cloud_api.list_configured()
+    except Exception:
+        api_providers = []
     hb = {
         "ok": True,
         "cmd": "heartbeat",
@@ -441,6 +464,7 @@ def _handle_heartbeat() -> dict:
         "switches": sw,
         "recommended_models": rec_llms,
         "recommended_voices": rec_voices,
+        "api_providers": api_providers,
     }
     try:
         HEARTBEAT_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -583,6 +607,22 @@ def _handle_clear_chat() -> dict:
     except Exception:
         pass
     return {"ok": True, "cmd": "clear_chat"}
+
+
+def _handle_add_api_key(api_key: str) -> dict:
+    from tools import cloud_api
+    res = cloud_api.add_key(api_key)
+    if not res.get("ok"):
+        return {"ok": False, "cmd": "add_api_key", "error": res.get("error", "Invalid key")}
+    hb = _handle_heartbeat()
+    hb["api_added"] = res
+    return hb
+
+
+def _handle_remove_api_key(provider: str) -> dict:
+    from tools import cloud_api
+    cloud_api.remove_key(provider)
+    return _handle_heartbeat()
 
 
 def _handle_set_voice(voice: str) -> dict:
@@ -731,6 +771,10 @@ def main() -> int:
                 resp = _handle_set_switch(req.get("key", ""), req.get("value", False))
             elif cmd == "set_voice":
                 resp = _handle_set_voice(req.get("voice", ""))
+            elif cmd == "add_api_key":
+                resp = _handle_add_api_key(req.get("key", ""))
+            elif cmd == "remove_api_key":
+                resp = _handle_remove_api_key(req.get("provider", ""))
             elif cmd == "test_voice":
                 resp = _handle_test_voice(req.get("voice", ""))
             elif cmd == "memory_add":

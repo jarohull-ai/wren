@@ -460,6 +460,65 @@ ApplicationWindow {
                             }
 
                             Text { text: qsTr("Language Models (LLM · matched to your hardware)"); color: win.accent; font.pixelSize: 14; font.weight: Font.DemiBold }
+
+                            // Auto-detect Cloud API Key bar (stored locally in self/api_keys.json, chmod 600)
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: apiCol.implicitHeight + 20
+                                radius: 10
+                                color: Qt.rgba(.04, .09, .13, .75)
+                                border.color: "#25414a"
+                                ColumnLayout {
+                                    id: apiCol
+                                    anchors.fill: parent; anchors.margins: 10; spacing: 8
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: 8
+                                        TextField {
+                                            id: apiKeyInput
+                                            Layout.fillWidth: true
+                                            echoMode: TextInput.Password
+                                            selectByMouse: true
+                                            placeholderText: qsTr("Paste API key (auto-detects Gemini, Claude, OpenAI, OpenRouter, Groq, xAI)...")
+                                            color: "#eff9ff"; font.pixelSize: 12
+                                            onAccepted: addKeyBtn.clicked()
+                                        }
+                                        Button {
+                                            id: addKeyBtn
+                                            text: qsTr("+ Add Key")
+                                            highlighted: true
+                                            enabled: apiKeyInput.text.trim().length > 6
+                                            onClicked: {
+                                                feed.addApiKey(apiKeyInput.text)
+                                                apiKeyInput.text = ""
+                                            }
+                                        }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: 8
+                                        visible: feed.apiProviders.length > 0
+                                        Repeater {
+                                            model: feed.apiProviders
+                                            Rectangle {
+                                                required property var modelData
+                                                implicitHeight: 28
+                                                implicitWidth: chipRow.implicitWidth + 14
+                                                radius: 14
+                                                color: "#122d2b"; border.color: "#285a50"
+                                                RowLayout {
+                                                    id: chipRow
+                                                    anchors.centerIn: parent; spacing: 6
+                                                    Text { text: modelData.label + " (" + modelData.masked + ")"; color: "#e6f7ff"; font.pixelSize: 11 }
+                                                    ToolButton {
+                                                        text: "\u00D7"; font.pixelSize: 13
+                                                        implicitWidth: 20; implicitHeight: 20
+                                                        onClicked: feed.removeApiKey(modelData.provider)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             Repeater {
                                 model: feed.recommendedModels
                                 Rectangle {
