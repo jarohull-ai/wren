@@ -6,12 +6,17 @@ A native Linux desktop frontend and workflow layer built **on top of Bunny's Wre
 
 ## Highlights
 
-- **Native Qt6 / QML Glass UI** (`ui_qt/`, based on `ASTRA-UI-Template`) — frosted glass look, live accent/density/language (EN/PL) controls, 2-state animated avatar (`idle` / `talking`), and 3D launcher icons.
+- **Native Qt6 / QML Glass UI** (`ui_qt/`, based on `ASTRA-UI-Template`) — frosted glass look, live accent/density/language (EN/PL) controls, **5-state animated avatar engine** (`WELCOME` → `IDLE`, `WORKING`, `ALERT`, `SLEEP`), persistent chat history (`self/qt_chat_history.json`), clickable `?` **Commands & Help** popup, and 3D launcher icons.
+- **System Tray Integration** — native `QSystemTrayIcon` in the desktop bar: left-click toggles Show/Hide, closing the window hides cleanly to tray, right-click menu offers `Show / Hide Wren` and `Quit Wren`.
 - **Zero HTTP / Zero Open Ports** — Qt launches `.venv/bin/python tools/qt_bridge.py` via `QProcess` and communicates over local `stdin`/`stdout` JSON-lines.
-- **Live `WREN HEARTBEAT` Strip** — real-time CPU %, RAM %, Ollama latency, battery % (on laptops), date/time, and proactive desktop alerts (`notify-send`) when thresholds are crossed — also exposed to Wren's live context.
-- **UMBRA / Hermes-style Models & Voice Tab** — auto-detects local hardware (RAM, CPU, GPU), recommends matching local Ollama models (`gemma4:e4b-it-qat`, `gemma4:12b-it-qat`, etc.) with one-click switching, and provides neural (`edge-tts`) + offline (`piper`) voices with instant preview.
-- **Interactive `Switches` & `Memory` Tabs** — live toggle of `self/switches.json` permissions and live search / add / forget for `self/memories.json`.
-- **Optional Goose Terminal Hands (`/do`)** — gated behind the `goose_hands` switch; opens an integrated frosted-glass live terminal panel inside Wren, streams execution line by line, auto-closes when finished, and reports the summary in chat.
+- **Live `WREN HEARTBEAT` Strip** — real-time CPU %, RAM %, Disk %, Ollama latency, battery % (on laptops), date/time, and proactive desktop alerts (`notify-send`) when thresholds are crossed — also exposed to Wren's live context.
+- **UMBRA / Hermes-style Models & Voice Tab** — auto-detects local hardware (RAM, CPU, GPU), recommends matching local Ollama models (`gemma4:e4b-it-qat`, `gemma4:12b-it-qat`, etc.) with persistent one-click switching, includes an **Auto-Detect Cloud API Key bar** (`tools/cloud_api.py`, stored locally in `self/api_keys.json` with `chmod 600` — supports Gemini, Claude, OpenAI, OpenRouter, Groq, Grok), and provides neural (`edge-tts`) + offline (`piper`) voices with instant preview.
+- **Interactive `Switches`, `Memory`, `Tasks` & `Vault` Tabs**:
+  - `Switches` — live toggle of `self/switches.json` permissions.
+  - `Memory` — live search / add / forget for `self/memories.json`.
+  - `Tasks` — native `self/tasks.md` checklist (add, toggle open/done, delete), with open tasks injected into Wren's chat context.
+  - `Vault` — lightweight **Obsidian-compatible `.md` browser & editor** reading/writing directly to `~/Documents/Obsidian Vault` (fallback `self/vault`, overridable via `WREN_VAULT_DIR`) with zero Electron overhead, plus quick `/note Title | Content` chat command and live vault awareness in chat.
+- **Optional Goose Terminal Hands (`/do`)** — gated behind the `goose_hands` switch; opens an integrated frosted-glass live terminal panel inside Wren, streams non-interactive CLI execution line by line, auto-closes when finished, and reports the summary in chat.
 
 ## Demo
 
