@@ -323,8 +323,14 @@ def verify_step_deterministic(
         return False, "API rate limit / quota exceeded during step execution"
     if "error: file or directory not found" in res_low:
         return False, "Test/command reported file or directory not found"
-    if "hello! i am goose" in res_low and "how can i help" in res_low:
+    if "hello! i am goose" in res_low and (
+        "how can i help" in res_low
+        or "i am ready to assist" in res_low
+        or "what you would like me to do" in res_low
+    ):
         return False, "Goose returned an idle greeting instead of executing the engineering task"
+    if "tool call could not be parsed" in res_low or "reached its output token limit" in res_low:
+        return False, "Goose output was truncated before completing tool call"
     if re.search(r"\b\d+\s+failed\b", res_low) and not re.search(r"\b0\s+failed\b", res_low):
         # Allow if a later rerun in the same Goose session passed cleanly with no failures
         last_summary = re.findall(r"=+\s*([0-9]+\s+(?:passed|failed)[^=]*)=+", res_low)
@@ -397,11 +403,12 @@ def run_local_watchdog(
     ground_truth: str,
     result_text: str,
     sample_files: list[Path],
+    deterministic_summary: str = "",
 ) -> tuple[bool, str]:
     """Independent local Ollama Auditor/Watchdog (0 cloud tokens).
 
-    Uses the local GPU worker model (e.g. gemma3:4b) to cross-check claimed
-    progress against real disk ground truth and code excerpts.
+    Uses the local GPU worker model (e.g. gemma4-wren:latest) to cross-check
+    claimed progress against real disk ground truth and code excerpts.
     """
     try:
         from tools import micro_swarm, ollama
@@ -415,10 +422,12 @@ def run_local_watchdog(
                 excerpts.append(_build_watchdog_excerpt(fp, max_lines=80, max_chars=2400))
         ex_block = ("\n\n" + "\n\n".join(excerpts)) if excerpts else ""
         claimed_str = "; ".join(claimed_items)[:400] if claimed_items else "(no new checkbox marked)"
+        det_block = f"Deterministic Gate verdict (real disk AST + real pytest): {deterministic_summary}\n" if deterministic_summary else ""
         sys_p = (
             "You are a strict, independent local Code Auditor (Watchdog). "
-            "Compare what the main agent CLAIMED to complete against the REAL disk ground truth, file excerpts, and output. "
+            "Compare what the main agent CLAIMED to complete against the REAL disk ground truth, Deterministic Gate verdict, file excerpts, and output. "
             "PASS if the claimed deliverable genuinely exists on disk with substantive real content/code and no test failures. "
+            "If the Deterministic Gate already verified real `pytest PASS` and AST OK on disk, TRUST that verification and PASS unless an unrelated deliverable is missing. "
             "REJECT ONLY if a claimed deliverable is missing, trivial/stubbed (empty/pass-only), or tests/commands failed. "
             "Never reject just because a long file is summarized with an outline. "
             "Reply ONLY in two lines:\n"
@@ -428,7 +437,8 @@ def run_local_watchdog(
         user_p = (
             f"Step {step_num}\n"
             f"Claimed completed item(s): {claimed_str}\n"
-            f"Action executed: {(action or '')[:400]}\n\n"
+            f"Action executed: {(action or '')[:400]}\n"
+            f"{det_block}\n"
             f"Real disk ground truth:\n{(ground_truth or '')[:1200]}\n"
             f"{ex_block}\n\n"
             f"Execution output tail:\n{(result_text or '')[-600:]}"
@@ -441,6 +451,13 @@ def run_local_watchdog(
         m_r = re.search(r"REASON:\s*(.+)", out, re.I)
         verdict = m_v.group(1).upper() if m_v else "PASS"
         reason = m_r.group(1).strip().splitlines()[0][:200] if m_r else out[:160].replace("\n", " ")
+        # Deterministic ground truth (real pytest PASS on disk) overrides vague excerpt-only Watchdog doubts
+        if (
+            verdict == "REJECT"
+            and "pytest PASS" in (deterministic_summary or "")
+            and re.search(r"only.*exist|does not show|not evidenced|outline|partial", reason, re.I)
+        ):
+            return True, f"Watchdog [{model}] PASS (confirmed by Deterministic pytest PASS)"
         return (verdict != "REJECT"), f"Watchdog [{model}] {verdict}: {reason}"
     except Exception as exc:
         return True, f"Watchdog skipped ({exc})"
@@ -669,7 +686,9 @@ def run_one_cycle(
             p for p in _extract_workbench_paths("\n".join(newly) + "\n" + action)
             if p.is_file() and p.name not in ("LAB_MISSION.md", "forever_memory.py", "test_qt_bridge.py")
         ] or changed_after
-        ok_wd, wd_msg = run_local_watchdog(step_num, newly, action, gt_after, summary, sample_files)
+        ok_wd, wd_msg = run_local_watchdog(
+            step_num, newly, action, gt_after, summary, sample_files, deterministic_summary=det_msg
+        )
         audit_note = f"{det_msg} | {wd_msg}"
         if not ok_wd:
             _log(f"✗ {wd_msg} (reverting [x] to [ ])")

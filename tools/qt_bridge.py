@@ -2095,8 +2095,33 @@ def _handsfree_worker() -> None:
             time.sleep(1.5)
 
 
+def _goose_uses_local_provider() -> bool:
+    """Return True when Goose CLI is configured for a local provider (e.g. ollama)."""
+    cfg = Path.home() / ".config" / "goose" / "config.yaml"
+    try:
+        if cfg.is_file():
+            for ln in cfg.read_text(encoding="utf-8", errors="ignore").splitlines():
+                s = ln.strip()
+                if s.startswith("GOOSE_PROVIDER:"):
+                    prov = s.split(":", 1)[1].strip().strip("'\"").lower()
+                    return prov in ("ollama", "local", "lmstudio", "llamacpp")
+    except Exception:
+        pass
+    return False
+
+
+def _autonomy_sleep_seconds() -> tuple[int, str]:
+    """Use a brisk cooldown for 100% local runs and 180s for cloud APIs to respect rate limits."""
+    sw = _read_switches()
+    active_model = str(sw.get("ollama_model") or "").strip().lower()
+    wren_is_cloud = active_model.startswith("api:")
+    goose_is_local = _goose_uses_local_provider()
+    if not wren_is_cloud and goose_is_local:
+        return max(5, int(os.environ.get("WREN_AUTO_LOCAL_INTERVAL", "15"))), "local"
+    return max(30, int(os.environ.get("WREN_AUTO_INTERVAL", "180"))), "cloud"
+
+
 def _autonomous_worker() -> None:
-    interval = max(30, int(os.environ.get("WREN_AUTO_INTERVAL", "180")))
     max_steps = max(1, int(os.environ.get("WREN_AUTO_MAX_STEPS", "40")))
     step = 0
     while True:
@@ -2121,9 +2146,10 @@ def _autonomous_worker() -> None:
                 log_fn=lambda ln: _emit({"ok": True, "cmd": "term_line", "line": ln}),
             )
             badge = "✓" if res.get("ok") else "✗"
-            _emit({"ok": True, "cmd": "term_line", "line": f"{badge} Step {step} ({res.get('action', '')[:90]}): {res.get('audit', '')[:160]}"})
+            wait_s, mode = _autonomy_sleep_seconds()
+            _emit({"ok": True, "cmd": "term_line", "line": f"{badge} Step {step} ({res.get('action', '')[:90]}): {res.get('audit', '')[:160]} [next in {wait_s}s · {mode}]"})
             _emit({"ok": True, "cmd": "term_done", "rc": 0 if res.get("ok") else 1, "latency_ms": 0.0})
-            for _ in range(interval):
+            for _ in range(wait_s):
                 time.sleep(1.0)
                 if not auto_loop.should_continue(step, max_steps):
                     break

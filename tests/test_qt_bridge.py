@@ -334,3 +334,19 @@ def test_camera_switch_gate_and_duplex_cooldown(isolated_paths):
     assert qb._is_camera_intent("hej jak się masz?") is False
     assert qb._is_screen_intent("co widać na moim ekranie?") is True
     assert qb._is_screen_intent("opowiedz żart") is False
+
+
+def test_autonomy_interval_local_vs_cloud(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    isolated_paths["switches"].write_text(json.dumps({"ollama_model": "gemma4-wren:latest"}), encoding="utf-8")
+    monkeypatch.setattr(qb, "_goose_uses_local_provider", lambda: True)
+    secs, mode = qb._autonomy_sleep_seconds()
+    assert secs == 15 and mode == "local"
+
+    isolated_paths["switches"].write_text(json.dumps({"ollama_model": "api:gemini:gemini-3.5-flash-lite"}), encoding="utf-8")
+    secs, mode = qb._autonomy_sleep_seconds()
+    assert secs == 180 and mode == "cloud"
+
+    isolated_paths["switches"].write_text(json.dumps({"ollama_model": "gemma4-wren:latest"}), encoding="utf-8")
+    monkeypatch.setattr(qb, "_goose_uses_local_provider", lambda: False)
+    secs, mode = qb._autonomy_sleep_seconds()
+    assert secs == 180 and mode == "cloud"
