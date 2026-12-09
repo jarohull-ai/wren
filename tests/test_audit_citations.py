@@ -67,3 +67,18 @@ def test_plain_words_and_no_heading_are_ignored(tmp_path):
     report.write_text("Strengths: `strengths` and `ghost_helper` without a py heading.\n", encoding="utf-8")
     ok, detail = _check_audit_citations(report)
     assert ok, detail
+
+
+def test_target_file_line_sets_context(tmp_path):
+    report = tmp_path / "PLAN.md"
+    report.write_text(
+        "### 3. Guardrails\n"
+        "- **Target File/Function:** `tools/mod.py` -> `alpha_worker()`\n"
+        "- **Risk:** `ghost_helper` (line 3) may hang\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "mod.py").write_text(SRC, encoding="utf-8")
+    ok, detail = _check_audit_citations(report)
+    assert not ok
+    assert "ghost_helper" in detail

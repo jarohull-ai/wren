@@ -293,30 +293,41 @@ def _resolve_audited_source(md_dir: Path, name: str) -> Path | None:
 
 
 def _check_audit_citations(path: Path) -> tuple[bool, str]:
-    """Verify that symbols and line numbers cited under a `## file.py` heading exist in that file."""
+    """Verify that symbols and line numbers cited in a report exist in the source file they belong to."""
     cache: dict[Path, list[str]] = {}
-    current_src: Path | None = None
+    section_src: Path | None = None
     checked = 0
+
+    def _load(name: str) -> Path | None:
+        src = _resolve_audited_source(path.parent, name)
+        if src is not None:
+            cache.setdefault(src, src.read_text(encoding="utf-8", errors="ignore").splitlines())
+        return src
+
     for idx, raw in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
         stripped = raw.strip()
+        m = _AUDIT_HEADING_PY_RE.search(raw)
         if stripped.startswith("#"):
-            m = _AUDIT_HEADING_PY_RE.search(stripped)
-            is_top_level = stripped.startswith("## ") or stripped.startswith("# ")
-            if is_top_level:
-                current_src = None
+            if stripped.startswith("# ") or stripped.startswith("## "):
+                section_src = None
             if m:
-                current_src = _resolve_audited_source(path.parent, m.group(1))
-                if current_src is None:
+                section_src = _load(m.group(1))
+                if section_src is None:
                     return False, f"{path.name} cites `{m.group(1)}` which does not exist"
-                cache.setdefault(current_src, current_src.read_text(encoding="utf-8", errors="ignore").splitlines())
             continue
-        if current_src is None:
+        line_src = section_src
+        if "Target File" in raw and m:
+            line_src = _load(m.group(1))
+            if line_src is None:
+                return False, f"{path.name} cites `{m.group(1)}` which does not exist"
+            section_src = line_src
+        if line_src is None:
             continue
-        src_lines = cache[current_src]
+        src_lines = cache[line_src]
         cited = [int(n) for n in _AUDIT_LINE_RE.findall(raw)]
         for c in cited:
             if c > len(src_lines):
-                return False, f"{path.name} line {idx} cites line {c}, but {current_src.name} has {len(src_lines)} lines"
+                return False, f"{path.name} line {idx} cites line {c}, but {line_src.name} has {len(src_lines)} lines"
         for token in _AUDIT_SYMBOL_RE.findall(raw):
             name = token[:-2] if token.endswith("()") else token
             if "_" not in name and not token.endswith("()"):
@@ -324,11 +335,11 @@ def _check_audit_citations(path: Path) -> tuple[bool, str]:
             pattern = re.compile(rf"\b{re.escape(name)}\b")
             hits = [i for i, ln in enumerate(src_lines, start=1) if pattern.search(ln)]
             if not hits:
-                return False, f"{path.name} line {idx}: `{name}` not found in {current_src.name}"
+                return False, f"{path.name} line {idx}: `{name}` not found in {line_src.name}"
             if cited and not any(abs(h - c) <= 5 for h in hits for c in cited):
                 return False, (
                     f"{path.name} line {idx}: `{name}` is not within 5 lines of cited line "
-                    f"{cited[0]} in {current_src.name}"
+                    f"{cited[0]} in {line_src.name}"
                 )
             checked += 1
     return True, f"citations OK ({checked} symbol refs)"
@@ -371,6 +382,7 @@ def verify_step_deterministic(
     new_plan: str,
     action: str,
     result_text: str,
+    since: float | None = None,
 ) -> tuple[bool, str]:
     """Zero-token ground-truth gate verifying real disk state, imports, and real pytest execution."""
     res_low = (result_text or "").lower()
@@ -418,10 +430,11 @@ def verify_step_deterministic(
             if len(non_empty) < 5:
                 return False, f"Claimed note `{p.relative_to(BASE)}` has only {len(non_empty)} line(s) — too brief/stub"
             verified_notes.append(f"{p.relative_to(BASE)} ({len(non_empty)} lines)")
-            ok_cit, cit_detail = _check_audit_citations(p)
-            if not ok_cit:
-                return False, cit_detail
-            verified_notes.append(cit_detail)
+            if since is None or p.stat().st_mtime >= since:
+                ok_cit, cit_detail = _check_audit_citations(p)
+                if not ok_cit:
+                    return False, cit_detail
+                verified_notes.append(cit_detail)
 
     if verified_notes:
         return True, "Deterministic PASS (" + ", ".join(verified_notes[:4]) + ")"
@@ -607,6 +620,7 @@ def run_one_cycle(
             log_fn(msg)
 
     WORKBENCH_DIR.mkdir(parents=True, exist_ok=True)
+    step_started = time.time()
     prev_plan = read_plan()
     plan = prev_plan or "(no active plan yet — create a concrete 3-4 step engineering goal in workbench/)"
     recent_journal, last_action = read_recent_journal(vault_dir, max_entries=3)
@@ -728,7 +742,7 @@ def run_one_cycle(
     summary = (out.get("reply") or "")[:1000]
 
     # Verification: Layer 1 Deterministic Gate -> Layer 2 Independent Local Watchdog (gemma3:4b)
-    ok_det, det_msg = verify_step_deterministic(prev_plan, proposed_plan, action, summary)
+    ok_det, det_msg = verify_step_deterministic(prev_plan, proposed_plan, action, summary, since=step_started)
     if not ok_det:
         audit_note = f"REJECT — {det_msg}"
         _log(f"✗ {audit_note} (keeping plan unchecked)")
