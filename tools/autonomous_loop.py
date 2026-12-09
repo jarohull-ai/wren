@@ -279,6 +279,61 @@ def _check_python_substance(path: Path) -> tuple[bool, str]:
     return True, f"{path.relative_to(BASE)} ({len(code_lines)} code lines, AST OK)"
 
 
+_AUDIT_SYMBOL_RE = re.compile(r"`(_?[A-Za-z][A-Za-z0-9_]*(?:\(\))?)`")
+_AUDIT_LINE_RE = re.compile(r"\b(?:line|l\.)\s*(\d+)", re.IGNORECASE)
+_AUDIT_HEADING_PY_RE = re.compile(r"([A-Za-z0-9_./-]+\.py)")
+
+
+def _resolve_audited_source(md_dir: Path, name: str) -> Path | None:
+    direct = md_dir / name
+    if direct.is_file():
+        return direct
+    hits = sorted(p for p in md_dir.rglob(Path(name).name) if p.is_file())
+    return hits[0] if hits else None
+
+
+def _check_audit_citations(path: Path) -> tuple[bool, str]:
+    """Verify that symbols and line numbers cited under a `## file.py` heading exist in that file."""
+    cache: dict[Path, list[str]] = {}
+    current_src: Path | None = None
+    checked = 0
+    for idx, raw in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+        stripped = raw.strip()
+        if stripped.startswith("#"):
+            m = _AUDIT_HEADING_PY_RE.search(stripped)
+            is_top_level = stripped.startswith("## ") or stripped.startswith("# ")
+            if is_top_level:
+                current_src = None
+            if m:
+                current_src = _resolve_audited_source(path.parent, m.group(1))
+                if current_src is None:
+                    return False, f"{path.name} cites `{m.group(1)}` which does not exist"
+                cache.setdefault(current_src, current_src.read_text(encoding="utf-8", errors="ignore").splitlines())
+            continue
+        if current_src is None:
+            continue
+        src_lines = cache[current_src]
+        cited = [int(n) for n in _AUDIT_LINE_RE.findall(raw)]
+        for c in cited:
+            if c > len(src_lines):
+                return False, f"{path.name} line {idx} cites line {c}, but {current_src.name} has {len(src_lines)} lines"
+        for token in _AUDIT_SYMBOL_RE.findall(raw):
+            name = token[:-2] if token.endswith("()") else token
+            if "_" not in name and not token.endswith("()"):
+                continue
+            pattern = re.compile(rf"\b{re.escape(name)}\b")
+            hits = [i for i, ln in enumerate(src_lines, start=1) if pattern.search(ln)]
+            if not hits:
+                return False, f"{path.name} line {idx}: `{name}` not found in {current_src.name}"
+            if cited and not any(abs(h - c) <= 5 for h in hits for c in cited):
+                return False, (
+                    f"{path.name} line {idx}: `{name}` is not within 5 lines of cited line "
+                    f"{cited[0]} in {current_src.name}"
+                )
+            checked += 1
+    return True, f"citations OK ({checked} symbol refs)"
+
+
 def _run_deterministic_pytest(test_path: Path) -> tuple[bool, str]:
     """Execute real pytest directly (0 tokens) so failing or skipped tests can never pass."""
     import sys
@@ -363,6 +418,10 @@ def verify_step_deterministic(
             if len(non_empty) < 5:
                 return False, f"Claimed note `{p.relative_to(BASE)}` has only {len(non_empty)} line(s) — too brief/stub"
             verified_notes.append(f"{p.relative_to(BASE)} ({len(non_empty)} lines)")
+            ok_cit, cit_detail = _check_audit_citations(p)
+            if not ok_cit:
+                return False, cit_detail
+            verified_notes.append(cit_detail)
 
     if verified_notes:
         return True, "Deterministic PASS (" + ", ".join(verified_notes[:4]) + ")"
