@@ -848,28 +848,45 @@ def _handle_web_read(arg: str) -> dict:
     q = (arg or "").strip()
     if not q:
         return {"ok": True, "cmd": "chat", "reply": "Usage: `/web <url>` or `/web <search query>`", "model": "browser", "rule_only": True, "latency_ms": 0.0}
-    import urllib.parse
-    url = q if q.startswith(("http://", "https://")) else f"https://html.duckduckgo.com/html/?q={urllib.parse.quote_plus(q)}"
     t0 = time.monotonic()
     print(json.dumps({"ok": True, "cmd": "term_start", "task": f"Web: {q}"}, ensure_ascii=False), flush=True)
-    print(json.dumps({"ok": True, "cmd": "term_line", "line": f"→ Opening {url}"}, ensure_ascii=False), flush=True)
-    try:
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            try:
-                page = browser.new_page()
-                page.goto(url, wait_until="domcontentloaded", timeout=20000)
-                title = (page.title() or "").strip()
-                text = (page.inner_text("body") or "").strip()
-            finally:
-                browser.close()
-        snippet = "\n".join(line.strip() for line in text.splitlines() if line.strip())[:2400]
-        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Loaded: {title or url} ({len(snippet)} chars)"}, ensure_ascii=False), flush=True)
-        reply = f"**[Web · {title or url}]**\n`{url}`\n\n{snippet}"
-    except Exception as exc:
-        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ Error: {exc}"}, ensure_ascii=False), flush=True)
-        reply = f"[Browser error] {exc}"
+    if q.startswith(("http://", "https://")):
+        url = q
+        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"→ Opening {url}"}, ensure_ascii=False), flush=True)
+        try:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True)
+                try:
+                    page = browser.new_page()
+                    page.goto(url, wait_until="domcontentloaded", timeout=20000)
+                    title = (page.title() or "").strip()
+                    text = (page.inner_text("body") or "").strip()
+                finally:
+                    browser.close()
+            snippet = "\n".join(line.strip() for line in text.splitlines() if line.strip())[:2400]
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Loaded: {title or url} ({len(snippet)} chars)"}, ensure_ascii=False), flush=True)
+            reply = f"**[Web · {title or url}]**\n`{url}`\n\n{snippet}"
+        except Exception as exc:
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ Error: {exc}"}, ensure_ascii=False), flush=True)
+            reply = f"[Browser error] {exc}"
+    else:
+        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"→ Searching: {q}"}, ensure_ascii=False), flush=True)
+        try:
+            from tools import research as wren_research
+            res = wren_research.search(q)
+            hits = (res.get("results") or [])[:6]
+            if res.get("ok") and hits:
+                lines = [f"- **{h.get('title', '')}**: {h.get('snippet', '')} ({h.get('url', '')})" for h in hits]
+                print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Found {len(hits)} results"}, ensure_ascii=False), flush=True)
+                reply = f"**[Web Search · {q}]**\n\n" + "\n".join(lines)
+            else:
+                err = res.get("error") or "No search results returned."
+                print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ {err}"}, ensure_ascii=False), flush=True)
+                reply = f"[Web search error] {err}"
+        except Exception as exc:
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ Error: {exc}"}, ensure_ascii=False), flush=True)
+            reply = f"[Web search error] {exc}"
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
     print(json.dumps({"ok": True, "cmd": "term_end", "rc": 0, "latency_ms": dt_ms}, ensure_ascii=False), flush=True)
     return {"ok": True, "cmd": "chat", "reply": reply, "model": "browser", "rule_only": True, "latency_ms": dt_ms}
