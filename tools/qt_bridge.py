@@ -838,6 +838,15 @@ def _heartbeat_context_line() -> str:
                 cap_hints.append(
                     "Email read-only is ON: to check inbox, reply ONLY with [[MAIL: <jaro unread|wren unread|jaro search query|wren search query>]]."
                 )
+            if sw.get("screen", False):
+                cap_hints.append(
+                    "Screen vision (OCR) is ON: when the user asks what is on their screen or to inspect a visible error, reply ONLY with [[SCREEN: <question>]]."
+                )
+            if sw.get("camera", False):
+                lt_note = " (Look & Talk is ON: you will automatically speak your visual answer aloud)" if sw.get("look_and_talk", False) else ""
+                cap_hints.append(
+                    f"Webcam vision is ON{lt_note}: when the user asks you to look at them, check what they are holding, or describe their room/appearance, reply ONLY with [[CAM: <question>]]."
+                )
             cap_part = (" " + " ".join(cap_hints)) if cap_hints else ""
             return (
                 f"[Live system heartbeat: Time {now_str}, CPU {d.get('cpu_pct', 0)}%, "
@@ -1506,6 +1515,103 @@ def _handle_screen_ask(question: str) -> dict:
     return {"ok": True, "cmd": "chat", "reply": reply, "model": "screen", "rule_only": False, "latency_ms": dt_ms}
 
 
+def _pick_vision_ollama_model() -> str:
+    """Pick a local multimodal Ollama model (prefers gemma3 / gemma4 / llava / qwen2.5vl)."""
+    try:
+        ping = ollama.ping(timeout=2)
+        models = [m.get("name", "") if isinstance(m, dict) else str(m) for m in (ping.get("models") or [])]
+        for pref in ("gemma3:4b", "gemma4", "gemma3", "llava", "moondream", "qwen2.5vl", "minicpm-v"):
+            for m in models:
+                if pref in m.lower():
+                    return m
+    except Exception:
+        pass
+    return "gemma3:4b"
+
+
+def _handle_camera_ask(question: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("camera", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Camera is OFF — enable 'Camera' in the Switches tab first.",
+            "model": "camera",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    t0 = time.monotonic()
+    shot = "/tmp/wren-cam.jpg"
+    _emit({"ok": True, "cmd": "term_start", "task": "Webcam capture & local vision"})
+    try:
+        import base64
+        import urllib.request
+        import cv2
+
+        cap = cv2.VideoCapture(0)
+        if not cap.isOpened():
+            raise RuntimeError("Could not open /dev/video0")
+        frame = None
+        try:
+            for _ in range(4):
+                ok, frm = cap.read()
+                if ok and frm is not None:
+                    frame = frm
+        finally:
+            cap.release()
+        if frame is None:
+            raise RuntimeError("Webcam opened but returned no frame")
+        h, w = frame.shape[:2]
+        if w > 640:
+            nh = max(1, int(h * (640.0 / w)))
+            frame = cv2.resize(frame, (640, nh))
+        ok_enc, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+        if not ok_enc:
+            raise RuntimeError("Failed to encode webcam JPEG")
+        raw_bytes = buf.tobytes()
+        Path(shot).write_bytes(raw_bytes)
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
+        _emit({"ok": True, "cmd": "term_line", "line": f"✓ Captured webcam frame ({frame.shape[1]}x{frame.shape[0]}) -> {shot}"})
+
+        vmodel = _pick_vision_ollama_model()
+        q = (question or "").strip() or "Opisz krótko i naturalnie po polsku, co i kogo widzisz na zdjęciu z kamery."
+        payload = json.dumps({
+            "model": vmodel,
+            "stream": False,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You are Wren, a friendly local AI companion looking through the user's webcam. Answer concisely, naturally, and in the user's language.",
+                },
+                {
+                    "role": "user",
+                    "content": q,
+                    "images": [b64],
+                },
+            ],
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            "http://127.0.0.1:11434/api/chat",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        reply = ((data.get("message") or {}).get("content") or "").strip()
+        if not reply:
+            raise RuntimeError(f"Empty vision response from {vmodel}")
+        _emit({"ok": True, "cmd": "term_line", "line": f"✓ Local vision ({vmodel}) analyzed frame"})
+    except Exception as exc:
+        _emit({"ok": True, "cmd": "term_line", "line": f"✗ Camera error: {exc}"})
+        reply = f"[Camera error] {exc}"
+    dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    _emit({"ok": True, "cmd": "term_done", "rc": 0 if not reply.startswith("[Camera error]") else 1, "latency_ms": dt_ms})
+    if reply and not reply.startswith("[Camera error]") and (sw.get("voice", False) or sw.get("look_and_talk", False)):
+        _speak_async(reply)
+    return {"ok": True, "cmd": "chat", "reply": reply, "model": "camera", "rule_only": False, "latency_ms": dt_ms}
+
+
 def _gdrive_dir() -> Path:
     env_d = (os.environ.get("WREN_GDRIVE_DIR") or "").strip()
     if env_d:
@@ -1606,6 +1712,20 @@ def _handle_drive(arg: str) -> dict:
 
 def _handle_chat(text: str) -> dict:
     stripped = (text or "").strip()
+    if _read_switches().get("duplex_listening", False):
+        _stop_speaking()
+    if stripped.lower().startswith("/cam ") or stripped.lower() == "/cam":
+        res = _handle_camera_ask(stripped[4:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/camera ") or stripped.lower() == "/camera":
+        res = _handle_camera_ask(stripped[7:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/see ") or stripped.lower() == "/see":
+        res = _handle_camera_ask(stripped[4:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
     if stripped.lower().startswith("/gh ") or stripped.lower() == "/gh":
         res = _handle_gh(stripped[3:].strip())
         _append_chat_history(stripped, res.get("reply") or "")
@@ -1664,6 +1784,7 @@ def _handle_chat(text: str) -> dict:
     rag = _vault_rag_context(text).strip()
     wmem = _working_memory_context().strip()
     orig_sys = _runner.SYSTEM_PROMPT
+    already_spoke = False
     try:
         extra = "\n".join(x for x in (ctx, rag, wmem) if x)
         if extra:
@@ -1693,7 +1814,17 @@ def _handle_chat(text: str) -> dict:
         m_gh = _re.search(r"\[\[GH:\s*(.+?)\]\]", reply, _re.S)
         m_drive = _re.search(r"\[\[DRIVE:\s*(.+?)\]\]", reply, _re.S)
         m_mail = _re.search(r"\[\[MAIL:\s*(.+?)\]\]", reply, _re.S)
-        if m_gh and _read_switches().get("github_access", False):
+        m_cam = _re.search(r"\[\[CAM:\s*(.+?)\]\]", reply, _re.S)
+        m_screen = _re.search(r"\[\[SCREEN:\s*(.+?)\]\]", reply, _re.S)
+        if m_cam and _read_switches().get("camera", False):
+            cam_res = _handle_camera_ask(m_cam.group(1).strip())
+            reply = cam_res.get("reply") or reply
+            already_spoke = bool(_read_switches().get("voice", False) or _read_switches().get("look_and_talk", False))
+        elif m_screen and _read_switches().get("screen", False):
+            scr_res = _handle_screen_ask(m_screen.group(1).strip())
+            reply = scr_res.get("reply") or reply
+            already_spoke = bool(_read_switches().get("voice", False))
+        elif m_gh and _read_switches().get("github_access", False):
             gh_res = _handle_gh(m_gh.group(1).strip())
             reply = _call_llm_raw(f"User asked: {text}\n\nGitHub result:\n{gh_res.get('reply', '')}\n\nAnswer concisely in user's language.") or gh_res.get("reply") or ""
         elif m_drive and _read_switches().get("gdrive_access", False):
@@ -1726,12 +1857,12 @@ def _handle_chat(text: str) -> dict:
         elif m_gui and _read_switches().get("app_control", False):
             gui_res = _handle_gui_control(m_gui.group(1).strip())
             reply = gui_res.get("reply") or reply
-        reply = _re.sub(r"\[\[(?:DO|WEB|GUI|LEARN|WORKER|GH|DRIVE|MAIL|PLAN):.*?\]\]", "", reply, flags=_re.S).strip()
+        reply = _re.sub(r"\[\[(?:DO|WEB|GUI|LEARN|WORKER|GH|DRIVE|MAIL|PLAN|CAM|SCREEN):.*?\]\]", "", reply, flags=_re.S).strip()
     finally:
         _runner.SYSTEM_PROMPT = orig_sys
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
     _append_chat_history(stripped, reply)
-    if reply and _read_switches().get("voice", False):
+    if reply and not already_spoke and _read_switches().get("voice", False):
         _speak_async(reply)
     return {
         "ok": bool(res.get("ok")),
@@ -1781,12 +1912,13 @@ def _get_vosk_model():
 
 
 def _is_speaking() -> bool:
+    cooldown = 0.6 if _read_switches().get("duplex_listening", False) else 1.5
     with _SPEAK_LOCK:
         if _SPEAK_ACTIVE:
             return True
         if any(p.poll() is None for p in _SPEAK_PROCS):
             return True
-        if _SPEAK_ENDED_AT and (time.monotonic() - _SPEAK_ENDED_AT) < 1.5:
+        if _SPEAK_ENDED_AT and (time.monotonic() - _SPEAK_ENDED_AT) < cooldown:
             return True
         return False
 
@@ -1845,6 +1977,8 @@ def _record_and_transcribe_once(max_sec: float = 10.0, silence_sec: float = 1.4)
 
 def _mic_listen_thread(auto_send: bool = True) -> None:
     global _MIC_BUSY
+    if _read_switches().get("duplex_listening", False):
+        _stop_speaking()
     with _MIC_LOCK:
         if _MIC_BUSY:
             return

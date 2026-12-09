@@ -272,3 +272,12 @@ def test_deterministic_gate_catches_lies_and_stubs(tmp_path: Path, monkeypatch: 
     cwd, rewritten = qb._resolve_goose_cwd("Implement workbench/demo-lab/tools/a.py and commit in workbench/demo-lab")
     assert cwd == sub_repo
     assert "tools/a.py" in rewritten and "workbench/demo-lab" not in rewritten
+
+
+def test_camera_switch_gate_and_duplex_cooldown(isolated_paths):
+    isolated_paths["switches"].write_text(
+        json.dumps({"camera": False, "duplex_listening": True}), encoding="utf-8"
+    )
+    res = qb._handle_camera_ask("Co widzisz?")
+    assert res["ok"] is True and res["model"] == "camera" and "OFF" in res["reply"]
+    assert qb._is_speaking() is False

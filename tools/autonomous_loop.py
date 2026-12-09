@@ -436,6 +436,7 @@ def append_journal(vault_dir: Path, step_num: int, goal: str, result: str, audit
 
 
 def _call_planner_llm(prompt: str) -> str:
+    """Call active LLM directly (never gui_chat.chat_turn, which triggers rule doors)."""
     try:
         from tools import qt_bridge as _qb
         reply = (_qb._call_llm_raw(prompt) or "").strip()
@@ -443,14 +444,17 @@ def _call_planner_llm(prompt: str) -> str:
             return reply
     except Exception:
         pass
-    from gui import chat as gui_chat
-    from tools import runner as _runner
-    orig_sys = _runner.SYSTEM_PROMPT
     try:
-        res = gui_chat.chat_turn(prompt)
-        return (res.get("reply") or "").strip()
-    finally:
-        _runner.SYSTEM_PROMPT = orig_sys
+        from tools import micro_swarm, ollama
+        ping = ollama.ping(timeout=2)
+        if ping.get("ok"):
+            model = micro_swarm.pick_worker_model()
+            res = ollama.generate(model=model, user_text=prompt, timeout_s=90)
+            if res.get("ok"):
+                return (res.get("text") or res.get("reply") or "").strip()
+    except Exception:
+        pass
+    return ""
 
 
 def run_one_cycle(
@@ -543,6 +547,12 @@ def run_one_cycle(
             m_act = re.search(r"ACTION:\s*(.+)", reply, re.S)
             proposed_plan = m_plan.group(1).strip() if m_plan else prev_plan
             action = m_act.group(1).strip().splitlines()[0].strip() if m_act else ""
+
+    if not reply:
+        msg = "Planner LLM returned empty response (rate limit or backend unavailable)"
+        _log(f"✗ {msg}")
+        append_journal(vault_dir, step_num, "(planner unavailable)", msg, audit="REJECT (planner unavailable)")
+        return {"ok": False, "action": "planner_error", "summary": msg, "audit": "REJECT (planner unavailable)"}
 
     if not action:
         if proposed_plan:
