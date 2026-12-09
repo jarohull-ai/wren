@@ -62,7 +62,7 @@ def clean_key(api_key: str) -> str:
 
 def detect_provider(api_key: str) -> str | None:
     k = clean_key(api_key)
-    if k.startswith("AIza"):
+    if k.startswith("AIza") or k.startswith("AQ."):
         return "gemini"
     if k.startswith("sk-ant-"):
         return "anthropic"
