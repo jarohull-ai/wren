@@ -279,6 +279,8 @@ private:
             {"master", tr("Master switch (tools & brain)")},
             {"tools", tr("Tools enabled")},
             {"goose_hands", tr("Goose hands (terminal agent · /do)")},
+            {"browser_web", tr("Browser & Web (/web · Playwright)")},
+            {"app_control", tr("App & Mouse control (/gui · Hyprland)")},
             {"memory_write", tr("Memory write")},
             {"memory_recall", tr("Memory recall")},
             {"voice", tr("Voice (TTS / STT)")},

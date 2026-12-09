@@ -788,8 +788,101 @@ def _handle_goose_do(task_text: str) -> dict:
     }
 
 
+def _handle_web_read(arg: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("browser_web", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Browser & Web is OFF — enable 'Browser & Web (/web · Playwright)' in the Switches tab first.",
+            "model": "browser",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    q = (arg or "").strip()
+    if not q:
+        return {"ok": True, "cmd": "chat", "reply": "Usage: `/web <url>` or `/web <search query>`", "model": "browser", "rule_only": True, "latency_ms": 0.0}
+    import urllib.parse
+    url = q if q.startswith(("http://", "https://")) else f"https://html.duckduckgo.com/html/?q={urllib.parse.quote_plus(q)}"
+    t0 = time.monotonic()
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.goto(url, wait_until="domcontentloaded", timeout=20000)
+                title = (page.title() or "").strip()
+                text = (page.inner_text("body") or "").strip()
+            finally:
+                browser.close()
+        snippet = "\n".join(line.strip() for line in text.splitlines() if line.strip())[:2400]
+        reply = f"**[Web · {title or url}]**\n`{url}`\n\n{snippet}"
+    except Exception as exc:
+        reply = f"[Browser error] {exc}"
+    return {"ok": True, "cmd": "chat", "reply": reply, "model": "browser", "rule_only": True, "latency_ms": round((time.monotonic() - t0) * 1000.0, 1)}
+
+
+def _handle_gui_control(arg: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("app_control", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "App & Mouse control is OFF — enable 'App & Mouse control (/gui · Hyprland)' in the Switches tab first.",
+            "model": "gui",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    parts = (arg or "").strip().split(None, 1)
+    action = parts[0].lower() if parts else "help"
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    try:
+        if action == "windows":
+            out = subprocess.check_output(["hyprctl", "clients", "-j"], text=True, timeout=5)
+            clients = json.loads(out)
+            lines = [f"- `{c.get('class', '')}` — {c.get('title', '')[:60]} (ws {c.get('workspace', {}).get('id', '?')})" for c in clients[:20]]
+            reply = "**Open windows:**\n" + ("\n".join(lines) if lines else "(none)")
+        elif action == "open" and rest:
+            subprocess.Popen(["hyprctl", "dispatch", "exec", rest], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            reply = f"Launched: `{rest}`"
+        elif action == "focus" and rest:
+            subprocess.check_call(["hyprctl", "dispatch", "focuswindow", f"title:{rest}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            reply = f"Focused window matching: `{rest}`"
+        elif action == "move" and rest:
+            xy = rest.split()
+            if len(xy) == 2 and xy[0].lstrip("-").isdigit() and xy[1].lstrip("-").isdigit():
+                subprocess.check_call(["hyprctl", "dispatch", "movecursor", xy[0], xy[1]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+                reply = f"Moved cursor to ({xy[0]}, {xy[1]})"
+            else:
+                reply = "Usage: `/gui move <x> <y>`"
+        elif action == "type" and rest:
+            subprocess.check_call(["wtype", rest], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            reply = f"Typed text ({len(rest)} chars)."
+        else:
+            reply = (
+                "**App & Mouse control (`/gui`) commands:**\n"
+                "- `/gui windows` — list open windows\n"
+                "- `/gui open <app>` — launch an application\n"
+                "- `/gui focus <title>` — focus window by title\n"
+                "- `/gui move <x> <y>` — move mouse cursor\n"
+                "- `/gui type <text>` — type text into focused window"
+            )
+    except Exception as exc:
+        reply = f"[GUI control error] {exc}"
+    return {"ok": True, "cmd": "chat", "reply": reply, "model": "gui", "rule_only": True, "latency_ms": 0.0}
+
+
 def _handle_chat(text: str) -> dict:
     stripped = (text or "").strip()
+    if stripped.lower().startswith("/web ") or stripped.lower() == "/web":
+        res = _handle_web_read(stripped[4:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/gui ") or stripped.lower() == "/gui":
+        res = _handle_gui_control(stripped[4:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
     if stripped.lower().startswith("/note "):
         body = stripped[6:].strip()
         if "|" in body:
