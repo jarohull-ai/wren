@@ -750,6 +750,11 @@ def _heartbeat_context_line() -> str:
             )
             sw = _read_switches()
             cap_hints = []
+            if sw.get("goose_hands", False):
+                cap_hints.append(
+                    "Live Terminal/Code Agent (Goose) is ON: when the user asks you to create/edit files, write scripts in workbench/, run tests, or run shell commands, "
+                    "NEVER say you will do it later — reply ONLY with [[DO: <clear concrete task>]] so the system executes it immediately."
+                )
             if sw.get("browser_web", False):
                 cap_hints.append(
                     "Live Browser is ON: when the user asks for live web data (prices, news, weather, URLs), "
@@ -1054,7 +1059,11 @@ def _handle_chat(text: str) -> dict:
         m_web = _re.search(r"\[\[WEB:\s*(.+?)\]\]", reply)
         m_gui = _re.search(r"\[\[GUI:\s*(.+?)\]\]", reply)
         m_learn = _re.search(r"\[\[LEARN:\s*(.+?)\]\]", reply)
-        if m_learn and _read_switches().get("browser_web", False):
+        m_do = _re.search(r"\[\[DO:\s*(.+?)\]\]", reply)
+        if m_do and _read_switches().get("goose_hands", False):
+            do_res = _handle_goose_do(m_do.group(1).strip())
+            reply = do_res.get("reply") or reply
+        elif m_learn and _read_switches().get("browser_web", False):
             learn_res = _handle_learn(m_learn.group(1).strip())
             reply = learn_res.get("reply") or reply
         elif m_web and _read_switches().get("browser_web", False):
