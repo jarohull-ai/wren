@@ -248,6 +248,55 @@ def test_deterministic_gate_catches_lies_and_stubs(tmp_path: Path, monkeypatch: 
     ok, msg = al.verify_step_deterministic(prev_p, new_p, "DO: Implement mod.py", "Rate limit exceeded")
     assert ok is False and "rate limit" in msg.lower()
 
+    # 6b. Mock-only test file (never imports mod) & failing real pytest -> REJECT
+    tdir = tmp_path / "workbench" / "wren-lab" / "tests"
+    tdir.mkdir(parents=True, exist_ok=True)
+    fake_test = tdir / "test_mod.py"
+    fake_test.write_text(
+        "from unittest.mock import MagicMock\n"
+        "def test_fake():\n"
+        "    m = MagicMock()\n"
+        "    m.run.return_value = 1\n"
+        "    assert m.run() == 1\n"
+        "def test_fake2():\n"
+        "    m = MagicMock()\n"
+        "    m.run.return_value = 2\n"
+        "    assert m.run() == 2\n"
+        "def test_fake3():\n"
+        "    assert 1 + 1 == 2\n",
+        encoding="utf-8",
+    )
+    ok, msg = al.verify_step_deterministic(
+        "- [ ] Test workbench/wren-lab/tests/test_mod.py",
+        "- [x] Test workbench/wren-lab/tests/test_mod.py",
+        "DO: Write tests in workbench/wren-lab/tests/test_mod.py",
+        "Done",
+    )
+    assert ok is False and "does not import `mod`" in msg
+
+    # Real import but failing assertion -> caught by real deterministic pytest!
+    (tmp_path / "workbench" / "wren-lab" / "tools" / "__init__.py").write_text("", encoding="utf-8")
+    fake_test.write_text(
+        "from tools import mod\n"
+        "def test_real_dedup():\n"
+        "    rows = [{'text': 'a'}, {'text': 'a'}]\n"
+        "    assert len(mod.deduplicate(rows)) == 1\n"
+        "def test_real_fail():\n"
+        "    rows = [{'text': 'x', 'status': 'live'}]\n"
+        "    assert mod.count_live(rows) == 999\n"
+        "def test_extra():\n"
+        "    assert mod.deduplicate([]) == []\n"
+        "    assert mod.count_live([]) == 0\n",
+        encoding="utf-8",
+    )
+    ok, msg = al.verify_step_deterministic(
+        "- [ ] Test workbench/wren-lab/tests/test_mod.py",
+        "- [x] Test workbench/wren-lab/tests/test_mod.py",
+        "DO: Write tests in workbench/wren-lab/tests/test_mod.py",
+        "Done",
+    )
+    assert ok is False and "Deterministic pytest FAILED" in msg
+
     # 7. Watchdog excerpt keeps compact full files and outlines long files within budget
     md = wb / "DESIGN.md"
     md.write_text("\n".join(f"line {i}" for i in range(1, 55)), encoding="utf-8")

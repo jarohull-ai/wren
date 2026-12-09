@@ -254,7 +254,61 @@ def _check_python_substance(path: Path) -> tuple[bool, str]:
         if non_trivial == 0:
             return False, f"{path.relative_to(BASE)} contains only trivial pass/assert True stub function(s)"
 
+    # For tests/test_<mod>.py, reject mock-only theater when a real <mod>.py exists in the same repo
+    if path.name.startswith("test_") and path.suffix == ".py":
+        mod_stem = path.stem[5:]
+        repo_root = path.parent.parent if path.parent.name == "tests" else path.parent
+        real_mod = (repo_root / "tools" / f"{mod_stem}.py").is_file() or (repo_root / f"{mod_stem}.py").is_file()
+        if real_mod:
+            imported_names: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        imported_names.update(alias.name.split("."))
+                elif isinstance(node, ast.ImportFrom):
+                    if node.module:
+                        imported_names.update(node.module.split("."))
+                    for alias in node.names:
+                        imported_names.add(alias.name)
+            if mod_stem not in imported_names:
+                return (
+                    False,
+                    f"{path.relative_to(BASE)} does not import `{mod_stem}` (mock-only test theater rejected)",
+                )
+
     return True, f"{path.relative_to(BASE)} ({len(code_lines)} code lines, AST OK)"
+
+
+def _run_deterministic_pytest(test_path: Path) -> tuple[bool, str]:
+    """Execute real pytest directly (0 tokens) so failing or skipped tests can never pass."""
+    import sys
+
+    pytest_bin = BASE / ".venv" / "bin" / "pytest"
+    cmd = [str(pytest_bin)] if pytest_bin.is_file() else [sys.executable, "-m", "pytest"]
+    run_cwd = test_path.parent.parent if test_path.parent.name == "tests" else test_path.parent
+    try:
+        target = str(test_path.relative_to(run_cwd))
+    except Exception:
+        target = str(test_path)
+    try:
+        rel_disp = str(test_path.relative_to(BASE))
+    except Exception:
+        rel_disp = test_path.name
+    try:
+        proc = subprocess.run(
+            cmd + ["-q", "--tb=line", target],
+            cwd=str(run_cwd),
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+    except Exception as exc:
+        return False, f"Deterministic pytest error on {rel_disp}: {exc}"
+    out_lines = [ln.strip() for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if ln.strip()]
+    tail = " | ".join(out_lines[-3:])[:240] if out_lines else f"exit={proc.returncode}"
+    if proc.returncode != 0:
+        return False, f"Deterministic pytest FAILED on `{rel_disp}`: {tail}"
+    return True, f"pytest PASS ({out_lines[-1] if out_lines else 'ok'})"
 
 
 def verify_step_deterministic(
@@ -263,12 +317,14 @@ def verify_step_deterministic(
     action: str,
     result_text: str,
 ) -> tuple[bool, str]:
-    """Zero-token ground-truth gate verifying real disk state and execution output."""
+    """Zero-token ground-truth gate verifying real disk state, imports, and real pytest execution."""
     res_low = (result_text or "").lower()
     if "rate limit exceeded" in res_low or "quota exceeded" in res_low:
         return False, "API rate limit / quota exceeded during step execution"
     if "error: file or directory not found" in res_low:
         return False, "Test/command reported file or directory not found"
+    if "hello! i am goose" in res_low and "how can i help" in res_low:
+        return False, "Goose returned an idle greeting instead of executing the engineering task"
     if re.search(r"\b\d+\s+failed\b", res_low) and not re.search(r"\b0\s+failed\b", res_low):
         # Allow if a later rerun in the same Goose session passed cleanly with no failures
         last_summary = re.findall(r"=+\s*([0-9]+\s+(?:passed|failed)[^=]*)=+", res_low)
@@ -291,6 +347,11 @@ def verify_step_deterministic(
             if not ok_py:
                 return False, detail
             verified_notes.append(detail)
+            if p.name.startswith("test_"):
+                ok_pt, pt_detail = _run_deterministic_pytest(p)
+                if not ok_pt:
+                    return False, pt_detail
+                verified_notes.append(pt_detail)
         elif p.suffix == ".md":
             non_empty = [ln for ln in p.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
             if len(non_empty) < 5:
