@@ -24,6 +24,8 @@ class WrenModel : public DashboardModel {
     Q_PROPERTY(QVariantList memoriesList READ memoriesList NOTIFY stateChanged)
     Q_PROPERTY(QVariantList tasksList READ tasksList NOTIFY stateChanged)
     Q_PROPERTY(QVariantList apiProviders READ apiProviders NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList vaultNotes READ vaultNotes NOTIFY stateChanged)
+    Q_PROPERTY(QString vaultPath READ vaultPath NOTIFY stateChanged)
     Q_PROPERTY(QString lastReply READ lastReply NOTIFY replyReceived)
     Q_PROPERTY(QUrl avatarWelcomeUrl READ avatarWelcomeUrl CONSTANT)
     Q_PROPERTY(QUrl avatarIdleUrl READ avatarIdleUrl CONSTANT)
@@ -64,6 +66,8 @@ public:
     QVariantList memoriesList() const { return m_memoriesList; }
     QVariantList tasksList() const { return m_tasksList; }
     QVariantList apiProviders() const { return m_apiProviders; }
+    QVariantList vaultNotes() const { return m_vaultNotes; }
+    QString vaultPath() const { return m_vaultPath; }
     QString lastReply() const { return m_lastReply; }
     QUrl avatarWelcomeUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_welcome.gif")); }
     QUrl avatarIdleUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_idle.gif")); }
@@ -98,6 +102,14 @@ public:
 
     Q_INVOKABLE void removeApiKey(const QString &provider) {
         sendJson(QJsonObject{{"cmd", "remove_api_key"}, {"provider", provider}});
+    }
+
+    Q_INVOKABLE void readVaultNote(const QString &path) {
+        sendJson(QJsonObject{{"cmd", "vault_read"}, {"path", path}});
+    }
+
+    Q_INVOKABLE void saveVaultNote(const QString &path, const QString &content) {
+        sendJson(QJsonObject{{"cmd", "vault_save"}, {"path", path}, {"content", content}});
     }
 
     Q_INVOKABLE void testVoice(const QString &voice) {
@@ -145,6 +157,7 @@ signals:
     void termStarted(const QString &task);
     void termLine(const QString &line);
     void termFinished();
+    void vaultNoteLoaded(const QString &path, const QString &content);
 
 private:
     void startBridge() {
@@ -207,6 +220,10 @@ private:
             emit historyLoaded(o.value("messages").toArray().toVariantList());
             return;
         }
+        if (cmd == "vault_read") {
+            emit vaultNoteLoaded(o.value("path").toString(), o.value("content").toString());
+            return;
+        }
         if (cmd == "chat") {
             m_busy = false;
             QString reply = o.value("reply").toString();
@@ -253,6 +270,8 @@ private:
         m_memoriesList = o.value("memories").toArray().toVariantList();
         m_tasksList = o.value("tasks").toArray().toVariantList();
         m_apiProviders = o.value("api_providers").toArray().toVariantList();
+        m_vaultNotes = o.value("vault_notes").toArray().toVariantList();
+        m_vaultPath = o.value("vault_path").toString();
 
         m_switchesList.clear();
         const QJsonObject sw = o.value("switches").toObject();
@@ -351,6 +370,8 @@ private:
     QVariantList m_memoriesList;
     QVariantList m_tasksList;
     QVariantList m_apiProviders;
+    QVariantList m_vaultNotes;
+    QString m_vaultPath;
     QString m_lastReply;
     double m_lastChatMs = 0.0;
     bool m_busy = false;

@@ -33,6 +33,47 @@ VOICES_DIR = BASE / "voices"
 DEFAULT_OLLAMA_MODEL = "gemma4:e4b-it-qat"
 _PREV_CPU = None
 
+
+def _vault_dir() -> Path:
+    obs = Path.home() / "Documents" / "Obsidian Vault"
+    if obs.is_dir():
+        return obs
+    fallback = BASE / "self" / "vault"
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback
+
+
+def _safe_vault_path(rel: str) -> Path | None:
+    root = _vault_dir().resolve()
+    name = (rel or "").strip().lstrip("/\\")
+    if not name:
+        return None
+    if not name.endswith(".md"):
+        name += ".md"
+    target = (root / name).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return None
+    return target
+
+
+def _list_vault_notes(limit: int = 80) -> list[dict]:
+    root = _vault_dir()
+    out = []
+    try:
+        files = [
+            p for p in root.rglob("*.md")
+            if not any(part.startswith(".") for part in p.relative_to(root).parts)
+        ]
+        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for p in files[:limit]:
+            rel = str(p.relative_to(root))
+            out.append({"path": rel, "name": p.stem})
+    except Exception:
+        pass
+    return out
+
 # Curated LLM & TTS catalog for UMBRA/Hermes-style hardware-matched recommendations.
 LLM_CATALOG = [
     {"id": "gemma4:e4b-it-qat", "label": "Gemma 4 E4B (QAT)", "ram_gb": 6.5, "lang": "PL / EN", "role": "Fast daily chat & Polish"},
@@ -465,6 +506,8 @@ def _handle_heartbeat() -> dict:
         "recommended_models": rec_llms,
         "recommended_voices": rec_voices,
         "api_providers": api_providers,
+        "vault_path": str(_vault_dir()),
+        "vault_notes": _list_vault_notes(),
     }
     try:
         HEARTBEAT_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -609,6 +652,22 @@ def _handle_clear_chat() -> dict:
     return {"ok": True, "cmd": "clear_chat"}
 
 
+def _handle_vault_read(rel_path: str) -> dict:
+    p = _safe_vault_path(rel_path)
+    if p is None or not p.is_file():
+        return {"ok": False, "cmd": "vault_read", "path": rel_path, "content": "", "error": "Note not found."}
+    return {"ok": True, "cmd": "vault_read", "path": rel_path, "content": p.read_text(encoding="utf-8", errors="replace")}
+
+
+def _handle_vault_save(rel_path: str, content: str) -> dict:
+    p = _safe_vault_path(rel_path)
+    if p is None:
+        return {"ok": False, "cmd": "vault_save", "error": "Invalid note path."}
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content or "", encoding="utf-8")
+    return _handle_heartbeat()
+
+
 def _handle_add_api_key(api_key: str) -> dict:
     from tools import cloud_api
     res = cloud_api.add_key(api_key)
@@ -725,6 +784,17 @@ def _handle_goose_do(task_text: str) -> dict:
 
 def _handle_chat(text: str) -> dict:
     stripped = (text or "").strip()
+    if stripped.lower().startswith("/note "):
+        body = stripped[6:].strip()
+        if "|" in body:
+            title, content = [x.strip() for x in body.split("|", 1)]
+        else:
+            title, content = f"Wren Note {time.strftime('%Y-%m-%d %H-%M')}", body
+        p = _safe_vault_path(title)
+        if p is not None:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content + "\n", encoding="utf-8")
+            return {"ok": True, "cmd": "chat", "reply": f"Saved note to Vault: `{p.name}`", "model": "vault", "rule_only": True, "latency_ms": 0.0}
     if stripped.lower().startswith("/do "):
         res = _handle_goose_do(stripped[4:].strip())
         _append_chat_history(stripped, res.get("reply") or "")
@@ -777,6 +847,10 @@ def main() -> int:
                 resp = _handle_add_api_key(req.get("key", ""))
             elif cmd == "remove_api_key":
                 resp = _handle_remove_api_key(req.get("provider", ""))
+            elif cmd == "vault_read":
+                resp = _handle_vault_read(req.get("path", ""))
+            elif cmd == "vault_save":
+                resp = _handle_vault_save(req.get("path", ""), req.get("content", ""))
             elif cmd == "test_voice":
                 resp = _handle_test_voice(req.get("voice", ""))
             elif cmd == "memory_add":

@@ -63,6 +63,10 @@ ApplicationWindow {
             win.termBuffer += "\n[Done — closing panel...]\n"
             termAutoClose.restart()
         }
+        function onVaultNoteLoaded(path, content) {
+            vaultTitleInput.text = path
+            vaultEditor.text = content
+        }
     }
 
     Timer {
@@ -128,7 +132,7 @@ ApplicationWindow {
                 RowLayout {
                     Layout.leftMargin: 18; spacing: 6
                     Repeater {
-                        model: [qsTr("Chat"), qsTr("Models & Voice"), qsTr("Switches"), qsTr("Memory"), qsTr("Tasks")]
+                        model: [qsTr("Chat"), qsTr("Models & Voice"), qsTr("Switches"), qsTr("Memory"), qsTr("Tasks"), qsTr("Vault")]
                         Button {
                             required property string modelData
                             required property int index
@@ -773,6 +777,94 @@ ApplicationWindow {
                                     text: qsTr("No tasks yet. Add one above.")
                                     color: "#678893"; font.pixelSize: 13
                                     Layout.topMargin: 12
+                                }
+                            }
+                        }
+                    }
+                    // TAB 5: VAULT (Obsidian-compatible .md notes, zero Electron)
+                    RowLayout {
+                        spacing: 14
+                        ColumnLayout {
+                            Layout.preferredWidth: 250
+                            Layout.fillHeight: true
+                            spacing: 8
+                            Text { text: qsTr("Obsidian Vault (.md)"); color: win.accent; font.pixelSize: 14; font.weight: Font.DemiBold }
+                            TextField {
+                                id: vaultSearch
+                                Layout.fillWidth: true
+                                selectByMouse: true
+                                placeholderText: qsTr("Filter notes...")
+                                color: "#eff9ff"; font.pixelSize: 12
+                            }
+                            ScrollView {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                contentWidth: availableWidth
+                                ColumnLayout {
+                                    width: parent.width
+                                    spacing: 6
+                                    Repeater {
+                                        model: feed.vaultNotes
+                                        Rectangle {
+                                            required property var modelData
+                                            readonly property string q: vaultSearch.text.trim().toLowerCase()
+                                            visible: q.length === 0 || String(modelData.path).toLowerCase().indexOf(q) >= 0
+                                            Layout.fillWidth: true
+                                            implicitHeight: 36
+                                            radius: 8
+                                            color: vaultTitleInput.text === modelData.path ? Qt.rgba(.08, .22, .24, .85) : Qt.rgba(.05, .10, .14, .7)
+                                            border.color: vaultTitleInput.text === modelData.path ? win.accent : "#25414a"
+                                            Text {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                anchors.left: parent.left; anchors.right: parent.right
+                                                anchors.margins: 10
+                                                text: modelData.name
+                                                elide: Text.ElideRight
+                                                color: "#e9f4f8"; font.pixelSize: 12
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: feed.readVaultNote(modelData.path)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            spacing: 8
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 8
+                                TextField {
+                                    id: vaultTitleInput
+                                    Layout.fillWidth: true
+                                    selectByMouse: true
+                                    placeholderText: qsTr("Note filename (e.g. ideas.md)...")
+                                    color: "#eff9ff"; font.pixelSize: 13
+                                }
+                                Button {
+                                    text: qsTr("Save")
+                                    highlighted: true
+                                    enabled: vaultTitleInput.text.trim().length > 0
+                                    onClicked: feed.saveVaultNote(vaultTitleInput.text, vaultEditor.text)
+                                }
+                            }
+                            ScrollView {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                TextArea {
+                                    id: vaultEditor
+                                    width: parent.width
+                                    selectByMouse: true
+                                    wrapMode: TextArea.Wrap
+                                    placeholderText: qsTr("Select a note on the left or type a new filename above and click Save...")
+                                    color: "#e9f4f8"; font.family: "monospace"; font.pixelSize: 13
                                 }
                             }
                         }
