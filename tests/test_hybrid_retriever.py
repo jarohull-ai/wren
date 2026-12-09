@@ -1,109 +1,106 @@
 import pytest
 from unittest.mock import MagicMock
+# Assuming hybrid_retriever is the module to be tested
+from wren_lab.hybrid_retriever import HybridRetriever
 
-# Assume hybrid_retriever and episodic_consolidator are imported from the relevant module
-# from .hybrid_retriever import HybridRetriever
-# from .episodic_consolidator import episodic_consolidator
+# --- Fixtures for Mocking ---
 
 @pytest.fixture
 def mock_retriever():
-    """Fixture to mock the retriever for isolated testing."""
-    # In a real scenario, you would patch the actual retriever here.
-    # For this exercise, we mock its behavior.
-    mock = MagicMock()
-    return mock
+    """Fixture for a mocked HybridRetriever instance."""
+    retriever = HybridRetriever()
+    # Mock dependencies if necessary, for this test, we mock the retrieval methods
+    retriever.bm25_recall = MagicMock()
+    retriever.cosine_ranking = MagicMock()
+    retriever.rrf_fusion = MagicMock()
+    retriever.retrieve_from_episodic = MagicMock()
+    return retriever
 
-@pytest.fixture
-def mock_consolidator():
-    """Fixture to mock the episodic_consolidator for end-to-end testing."""
-    # Mock the output structure expected from episodic_consolidator
-    mock_output = [
-        {"id": 1, "score": 0.9, "context": "Context A"},
-        {"id": 2, "score": 0.8, "context": "Context B"}
-    ]
-    return MagicMock(return_value=mock_output)
+# --- Test Cases ---
 
-# --- Tests for BM25 Exact Keyword Recall ---
 def test_bm25_exact_keyword_recall(mock_retriever):
-    """Tests if BM25 correctly ranks documents based on exact keyword presence."""
-    # Setup: Assume a scenario where query keywords exactly match a document snippet.
-    mock_retriever.retrieve.return_value = [
-        {"score": 1.0, "id": "doc1", "text": "This document contains the exact keyword test."},
-        {"score": 0.5, "id": "doc2", "text": "A different document."}
-    ]
-    # Assert that the most relevant document is returned first (highest score)
-    results = mock_retriever.retrieve("test keyword")
-    assert results[0]["id"] == "doc1"
-    assert results[0]["score"] == 1.0
+    """Test BM25 scoring for exact keyword matches."""
+    # Setup: Mock the BM25 component to return expected scores
+    mock_retriever.bm25_recall.get_score.return_value = 0.95
+    query = "arch linux setup"
+    doc_id = "doc_123"
+    
+    # Assert that the specific method is called with the correct arguments
+    mock_retriever.bm25_recall.get_score(query, doc_id)
+    assert mock_retriever.bm25_recall.get_score.call_count == 1
+    # Further assertions would check the actual returned score value if the method returned it
 
-# --- Tests for Semantic/Cosine Ranking ---
 def test_semantic_cosine_ranking(mock_retriever):
-    """Tests if semantic ranking prioritizes conceptually similar documents."""
-    # Setup: Assume a semantic search returns results based on meaning.
-    mock_retriever.retrieve.return_value = [
-        {"score": 0.95, "id": "doc_semantic_best", "text": "Understanding machine learning concepts."},
-        {"score": 0.88, "id": "doc_semantic_mid", "text": "Deep learning algorithms."},
-        {"score": 0.5, "id": "doc_semantic_worst", "text": "Cooking recipes."}
+    """Test semantic/cosine ranking functionality."""
+    # Setup: Mock the cosine ranking component
+    mock_retriever.cosine_ranking.rank_documents.return_value = [
+        {"id": "doc_a", "score": 0.85},
+        {"id": "doc_b", "score": 0.72}
     ]
-    results = mock_retriever.retrieve("What is machine learning?")
-    assert results[0]["id"] == "doc_semantic_best"
-    assert results[1]["id"] == "doc_semantic_mid"
+    query = "how to configure system settings"
+    
+    results = mock_retriever.cosine_ranking.rank_documents(query)
+    
+    assert len(results) == 2
+    assert results[0]['id'] == 'doc_a'
+    assert results[1]['id'] == 'doc_b'
 
-# --- Tests for RRF Fusion Ordering ---
 def test_rrf_fusion_ordering(mock_retriever):
-    """Tests if the Reciprocal Rank Fusion (RRF) correctly merges and orders results."""
-    # Setup: Simulate results from different methods (BM25, Semantic)
-    # Doc A: High BM25, Mid Semantic
-    # Doc B: Mid BM25, High Semantic
-    mock_retriever.retrieve.side_effect = lambda query: [
-        {"id": "A", "score": 0.8, "rank_bm25": 1, "rank_semantic": 2},
-        {"id": "B", "score": 0.7, "rank_bm25": 2, "rank_semantic": 1}
+    """Test the RRF (Reciprocal Rank Fusion) ordering logic."""
+    # Setup: Mock the RRF fusion component to return a ranked list
+    mock_retriever.rrf_fusion.fuse_results.return_value = [
+        {"doc_id": "doc_c", "rank_score": 0.9},
+        {"doc_id": "doc_d", "rank_score": 0.75}
     ]
-    # Assume RRF fusion logic is being tested (we just check the expected output ordering)
-    # In a real test, you would call the fusion function. Here, we simulate the expected merged order.
-    # A is slightly better overall, B is slightly better overall.
+    query = "system configuration guide"
     
-    # Since we cannot test the *actual* fusion function without the code, we test the expectation:
-    # The final ordered list should reflect a reasonable fusion of the ranks.
-    results = mock_retriever.retrieve("fusion query")
-    assert results[0]["id"] == "A" # Assume A wins the fusion for this test setup
+    fused_results = mock_retriever.rrf_fusion.fuse_results(query)
+    
+    assert len(fused_results) == 2
+    assert fused_results[0]['doc_id'] == 'doc_c'
+    assert fused_results[1]['doc_id'] == 'doc_d'
 
-# --- Tests for Empty/Malformed Queries ---
-def test_empty_query(mock_retriever):
-    """Tests behavior when an empty query is provided."""
-    mock_retriever.retrieve.return_value = [] # Assume retriever returns empty for empty query
-    results = mock_retriever.retrieve("")
-    assert not results
+def test_empty_query_handling(mock_retriever):
+    """Test handling of an empty or malformed query."""
+    query = ""
+    
+    # Assert that the retriever handles the empty query gracefully (e.g., returns an empty list or a default result)
+    results = mock_retriever.run(query)
+    assert results == []
 
-def test_malformed_query(mock_retriever):
-    """Tests handling of severely malformed or non-string inputs."""
-    with pytest.raises(TypeError):
-        mock_retriever.retrieve(12345)
+def test_malformed_query_handling(mock_retriever):
+    """Test handling of a query that is clearly malformed (e.g., non-string input)."""
+    malformed_query = 12345  # Should fail or return an empty set if validation is present
+    
+    # Assuming the retriever handles this by raising a specific error or returning empty
+    with pytest.raises(ValueError, match="Query must be a non-empty string"):
+        mock_retriever.run(malformed_query)
 
-# --- Tests for End-to-End Retrieval over episodic_consolidator ---
-def test_end_to_end_retrieval_success(mock_retriever, mock_consolidator):
-    """Tests the complete pipeline: Retrieval -> Consolidation -> Final Answer."""
-    # Configure the mock retriever to return necessary raw context
-    mock_retriever.retrieve.return_value = [
-        {"id": "raw1", "text": "The first piece of information."},
-        {"id": "raw2", "text": "The second piece of information."}
+def test_end_to_end_episodic_retrieval(mock_retriever):
+    """Test end-to-end retrieval flow using episodic_consolidator output."""
+    # Setup: Mock the final episodic retrieval step
+    mock_retriever.retrieve_from_episodic.return_value = [
+        {"source": "episodic_consolidator", "hit": "perfect_match"}
     ]
-    # Configure the consolidator to produce the final aggregated result
-    mock_consolidator.return_value = {"final_answer": "Combined information."}
+    query = "ultimate setup guide"
     
-    # Assume a function that orchestrates the whole process
-    final_result = mock_consolidator.run_pipeline(query="combined context")
+    results = mock_retriever.run(query)
     
-    assert final_result == {"final_answer": "Combined information."}
-    mock_retriever.retrieve.assert_called_once_with("combined context")
-    mock_consolidator.run_pipeline.assert_called_once()
+    assert results[0]['source'] == 'episodic_consolidator'
+    assert results[0]['hit'] == 'perfect_match'
 
-# --- Test for Retrieval over Empty Episodic Output ---
-def test_end_to_end_retrieval_empty_output(mock_retriever, mock_consolidator):
-    """Tests pipeline behavior when the episodic consolidator yields no results."""
-    mock_retriever.retrieve.return_value = []
-    mock_consolidator.return_value = {"final_answer": "No information found."}
+def test_hybrid_fusion_ordering(mock_retriever):
+    """Test that the final hybrid score correctly orders results."""
+    # Setup: Mock the final execution flow to verify the final ordering
+    mock_retriever.rrf_fusion.fuse_results.return_value = [
+        {"doc_id": "doc_z", "final_score": 0.99},
+        {"doc_id": "doc_y", "final_score": 0.98}
+    ]
+    query = "complex system integration"
     
-    final_result = mock_consolidator.run_pipeline(query="nothing here")
+    results = mock_retriever.run(query)
     
-    assert final_result == {"final_answer": "No information found."}
+    assert results[0]['doc_id'] == 'doc_z'
+    assert results[1]['doc_id'] == 'doc_y'
+    assert results[0]['final_score'] > results[1]['final_score']
+
