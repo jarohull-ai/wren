@@ -86,6 +86,7 @@ def run_one_cycle(step_num: int, vault_dir: Path, run_do_fn, run_learn_fn) -> di
         f"Current active plan (self/active_plan.md):\n{plan}\n\n"
         f"Current workbench/ files: {', '.join(wb_files) or '(empty)'}\n\n"
         "Pick ONE small, concrete, safe step to execute right now inside workbench/ or learning a topic.\n"
+        "Always mark the step you are executing as [x] in PLAN:. Once every item in PLAN: is [x], replace it with a fresh 3-step goal in workbench/ or LEARN:.\n"
         "Reply in this exact format:\n"
         "PLAN:\n<updated 3-5 line markdown checklist with [x] and [ ]>\n"
         "ACTION:\n<either DO: <concrete workbench task> OR LEARN: <topic>>\n"
