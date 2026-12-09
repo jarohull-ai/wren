@@ -52,7 +52,7 @@ ApplicationWindow {
         function onTermStarted(task) {
             termAutoClose.stop()
             win.termTask = task
-            win.termBuffer = "$ goose run --text \"" + task + "\"\n"
+            win.termBuffer = "\u25B6 " + task + "\n"
             win.termOpen = true
         }
         function onTermLine(line) {
