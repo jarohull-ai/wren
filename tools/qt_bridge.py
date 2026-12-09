@@ -772,6 +772,18 @@ def _heartbeat_context_line() -> str:
                 cap_hints.append(
                     "Live App/Mouse Control is ON: to list/open/focus apps or move mouse/type, reply with [[GUI: <windows|open APP|focus TITLE|move X Y|type TEXT>]]."
                 )
+            if sw.get("github_access", False):
+                cap_hints.append(
+                    "GitHub CLI (read-only) is ON: to list repos/issues/PRs or search GitHub, reply ONLY with [[GH: <repos|issues owner/repo|prs owner/repo|search query>]]."
+                )
+            if sw.get("gdrive_access", False):
+                cap_hints.append(
+                    "Google Drive (read-only, ~/GoogleDrive) is ON: to list/search/read files from Google Drive, reply ONLY with [[DRIVE: <list|search query|read path>]]."
+                )
+            if sw.get("email_read_jaro", False) or sw.get("email_read_wren", False):
+                cap_hints.append(
+                    "Email read-only is ON: to check inbox, reply ONLY with [[MAIL: <jaro unread|wren unread|jaro search query|wren search query>]]."
+                )
             cap_part = (" " + " ".join(cap_hints)) if cap_hints else ""
             return (
                 f"[Live system heartbeat: Time {now_str}, CPU {d.get('cpu_pct', 0)}%, "
@@ -1407,7 +1419,27 @@ def _handle_chat(text: str) -> dict:
         m_learn = _re.search(r"\[\[LEARN:\s*(.+?)\]\]", reply)
         m_do = _re.search(r"\[\[DO:\s*(.+?)\]\]", reply)
         m_worker = _re.search(r"\[\[WORKER:\s*(.+?)\]\]", reply)
-        if m_worker and _read_switches().get("subagent_worker", False):
+        m_gh = _re.search(r"\[\[GH:\s*(.+?)\]\]", reply)
+        m_drive = _re.search(r"\[\[DRIVE:\s*(.+?)\]\]", reply)
+        m_mail = _re.search(r"\[\[MAIL:\s*(.+?)\]\]", reply)
+        if m_gh and _read_switches().get("github_access", False):
+            gh_res = _handle_gh(m_gh.group(1).strip())
+            _runner.SYSTEM_PROMPT = orig_sys
+            res = gui_chat.chat_turn(f"User asked: {text}\n\nGitHub result:\n{gh_res.get('reply', '')}\n\nAnswer concisely in user's language.")
+            reply = res.get("reply") or gh_res.get("reply") or ""
+        elif m_drive and _read_switches().get("gdrive_access", False):
+            dr_res = _handle_drive(m_drive.group(1).strip())
+            _runner.SYSTEM_PROMPT = orig_sys
+            res = gui_chat.chat_turn(f"User asked: {text}\n\nGoogle Drive result:\n{dr_res.get('reply', '')}\n\nAnswer concisely in user's language.")
+            reply = res.get("reply") or dr_res.get("reply") or ""
+        elif m_mail and (_read_switches().get("email_read_jaro", False) or _read_switches().get("email_read_wren", False)):
+            mail_arg = m_mail.group(1).strip()
+            if not mail_arg.lower().startswith("send"):
+                ml_res = _handle_mail(mail_arg)
+                _runner.SYSTEM_PROMPT = orig_sys
+                res = gui_chat.chat_turn(f"User asked: {text}\n\nEmail inbox result:\n{ml_res.get('reply', '')}\n\nAnswer concisely in user's language.")
+                reply = res.get("reply") or ml_res.get("reply") or ""
+        elif m_worker and _read_switches().get("subagent_worker", False):
             w_res = _handle_worker(m_worker.group(1).strip())
             _runner.SYSTEM_PROMPT = orig_sys
             if w_res.get("escalate"):
