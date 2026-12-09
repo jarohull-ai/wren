@@ -1,106 +1,139 @@
 import pytest
+from tools.hybrid_retriever import HybridRetriever, get_hybrid_retriever
+import math
 from unittest.mock import MagicMock
-# Assuming hybrid_retriever is the module to be tested
-from wren_lab.hybrid_retriever import HybridRetriever
 
-# --- Fixtures for Mocking ---
+# --- Fixtures for Test Data ---
 
 @pytest.fixture
-def mock_retriever():
-    """Fixture for a mocked HybridRetriever instance."""
-    retriever = HybridRetriever()
-    # Mock dependencies if necessary, for this test, we mock the retrieval methods
-    retriever.bm25_recall = MagicMock()
-    retriever.cosine_ranking = MagicMock()
-    retriever.rrf_fusion = MagicMock()
-    retriever.retrieve_from_episodic = MagicMock()
-    return retriever
+def sample_memory_corpus():
+    """Provides a controlled corpus for testing."""
+    return [
+        "The primary objective of the mission was to secure the artifact before dawn.",  # Doc 0 (Objective, artifact)
+        "Episodic memory dump: We found inconsistencies in the initial data set regarding the artifact's origin.",  # Doc 1 (Inconsistencies, origin, artifact)
+        "Retrieval strategy involves a two-pronged approach: lexical search (BM25) and semantic similarity (TF-IDF).",  # Doc 2 (Strategy, BM25, TF-IDF)
+        "Consolidated memory: The artifact's origin is highly questionable, suggesting a deeper conspiracy.",  # Doc 3 (Origin, artifact, conspiracy)
+        "Phase A success criteria: Secure the artifact by 06:00 UTC.",  # Doc 4 (Success, artifact)
+        "The data set showed several inconsistencies when cross-referenced with external sources.",  # Doc 5 (Inconsistencies)
+        "Reciprocal Rank Fusion (RRF) is excellent for combining disparate ranking signals.",  # Doc 6 (RRF)
+        "A fallback mechanism must be in place for null queries or empty memory lists.",  # Doc 7 (Fallback, null queries)
+        "Mission status check: Artifact secured. All checks passed.",  # Doc 8 (Status, artifact)
+        "The investigation revealed inconsistencies, leading to a revised timeline.",  # Doc 9 (Inconsistencies)
+        "We need to confirm the artifact's origin details immediately."  # Doc 10 (Origin, artifact)
+    ]
+
+@pytest.fixture
+def retriever(sample_memory_corpus):
+    """Fixture to initialize the retriever."""
+    return get_hybrid_retriever(sample_memory_corpus)
 
 # --- Test Cases ---
 
-def test_bm25_exact_keyword_recall(mock_retriever):
-    """Test BM25 scoring for exact keyword matches."""
-    # Setup: Mock the BM25 component to return expected scores
-    mock_retriever.bm25_recall.get_score.return_value = 0.95
-    query = "arch linux setup"
-    doc_id = "doc_123"
+def test_retriever_initialization_empty_corpus():
+    """Tests initialization when an empty corpus is provided."""
+    empty_corpus = []
+    retriever = get_hybrid_retriever(empty_corpus)
+    assert retriever is None
     
-    # Assert that the specific method is called with the correct arguments
-    mock_retriever.bm25_recall.get_score(query, doc_id)
-    assert mock_retriever.bm25_recall.get_score.call_count == 1
-    # Further assertions would check the actual returned score value if the method returned it
+    # Also test direct instantiation fails gracefully (though get_hybrid_retriever handles this)
+    retriever_direct = HybridRetriever(empty_corpus)
+    assert retriever_direct.corpus == []
 
-def test_semantic_cosine_ranking(mock_retriever):
-    """Test semantic/cosine ranking functionality."""
-    # Setup: Mock the cosine ranking component
-    mock_retriever.cosine_ranking.rank_documents.return_value = [
-        {"id": "doc_a", "score": 0.85},
-        {"id": "doc_b", "score": 0.72}
-    ]
-    query = "how to configure system settings"
+def test_retrieve_empty_or_malformed_query(retriever):
+    """Tests handling of empty, None, or whitespace-only queries."""
+    assert retriever is not None
     
-    results = mock_retriever.cosine_ranking.rank_documents(query)
+    # Test empty string
+    results_empty = retriever.retrieve("")
+    assert results_empty == []
     
-    assert len(results) == 2
-    assert results[0]['id'] == 'doc_a'
-    assert results[1]['id'] == 'doc_b'
+    # Test None
+    results_none = retriever.retrieve(None)
+    assert results_none == []
+    
+    # Test whitespace only
+    results_whitespace = retriever.retrieve("   \t\n")
+    assert results_whitespace == []
 
-def test_rrf_fusion_ordering(mock_retriever):
-    """Test the RRF (Reciprocal Rank Fusion) ordering logic."""
-    # Setup: Mock the RRF fusion component to return a ranked list
-    mock_retriever.rrf_fusion.fuse_results.return_value = [
-        {"doc_id": "doc_c", "rank_score": 0.9},
-        {"doc_id": "doc_d", "rank_score": 0.75}
-    ]
-    query = "system configuration guide"
+def test_retrieve_basic_recall(retriever):
+    """Tests if relevant documents are returned for a basic query."""
+    query = "artifact origin"
+    results = retriever.retrieve(query)
     
-    fused_results = mock_retriever.rrf_fusion.fuse_results(query)
+    # Expect documents related to 'artifact' and 'origin' to rank highly
+    assert len(results) > 0
     
-    assert len(fused_results) == 2
-    assert fused_results[0]['doc_id'] == 'doc_c'
-    assert fused_results[1]['doc_id'] == 'doc_d'
+    # Check if Doc 3 or Doc 10 (strong origin/artifact mentions) are in the top results
+    doc_ids_in_top_results = {doc_id for score, doc_id in results[:5]}
+    
+    assert 3 in doc_ids_in_top_results or 10 in doc_ids_in_top_results or 0 in doc_ids_in_top_results
+    print(f"Query '{query}' returned {len(results)} results.")
 
-def test_empty_query_handling(mock_retriever):
-    """Test handling of an empty or malformed query."""
-    query = ""
-    
-    # Assert that the retriever handles the empty query gracefully (e.g., returns an empty list or a default result)
-    results = mock_retriever.run(query)
-    assert results == []
 
-def test_malformed_query_handling(mock_retriever):
-    """Test handling of a query that is clearly malformed (e.g., non-string input)."""
-    malformed_query = 12345  # Should fail or return an empty set if validation is present
+def test_bm25_influence(retriever):
+    """Tests retrieval where BM25 term matching is critical."""
+    # Query highly specific to a term present in Doc 2 (Strategy) but maybe not topically strong elsewhere
+    query = "strategy"
+    results = retriever.retrieve(query)
     
-    # Assuming the retriever handles this by raising a specific error or returning empty
-    with pytest.raises(ValueError, match="Query must be a non-empty string"):
-        mock_retriever.run(malformed_query)
+    assert len(results) > 0
+    # Check if Doc 2 (which explicitly mentions 'strategy') ranks well
+    doc_ids_in_top_results = {doc_id for score, doc_id in results[:5]}
+    assert 2 in doc_ids_in_top_results
 
-def test_end_to_end_episodic_retrieval(mock_retriever):
-    """Test end-to-end retrieval flow using episodic_consolidator output."""
-    # Setup: Mock the final episodic retrieval step
-    mock_retriever.retrieve_from_episodic.return_value = [
-        {"source": "episodic_consolidator", "hit": "perfect_match"}
-    ]
-    query = "ultimate setup guide"
-    
-    results = mock_retriever.run(query)
-    
-    assert results[0]['source'] == 'episodic_consolidator'
-    assert results[0]['hit'] == 'perfect_match'
 
-def test_hybrid_fusion_ordering(mock_retriever):
-    """Test that the final hybrid score correctly orders results."""
-    # Setup: Mock the final execution flow to verify the final ordering
-    mock_retriever.rrf_fusion.fuse_results.return_value = [
-        {"doc_id": "doc_z", "final_score": 0.99},
-        {"doc_id": "doc_y", "final_score": 0.98}
-    ]
-    query = "complex system integration"
+def test_cosine_influence(retriever):
+    """Tests retrieval based on semantic similarity (e.g., concept matching)."""
+    # Query about inconsistencies, which is a semantic concept across several docs
+    query = "inconsistencies"
+    results = retriever.retrieve(query)
     
-    results = mock_retriever.run(query)
+    assert len(results) > 0
+    # Check if multiple documents mentioning 'inconsistencies' are present
+    doc_ids_in_top_results = {doc_id for score, doc_id in results[:5]}
     
-    assert results[0]['doc_id'] == 'doc_z'
-    assert results[1]['doc_id'] == 'doc_y'
-    assert results[0]['final_score'] > results[1]['final_score']
+    # Check if Docs 1, 5, or 9 are in the top results
+    assert any(1 in doc_ids_in_top_results or 5 in doc_ids_in_top_results or 9 in doc_ids_in_top_results for doc_id in doc_ids_in_top_results)
+
+
+def test_rrf_fusion_check(retriever):
+    """Tests the combined scoring mechanism by ensuring the final rank is plausible."""
+    # A query that might hit both BM25 and semantic overlap
+    query = "conspiracy"
+    results = retriever.retrieve(query)
+    
+    assert len(results) > 0
+    # Ensure a strong result is present, validating the combination logic
+    assert results[0][0] > 0.0 
+
+def test_retriever_with_empty_memory_list():
+    """Tests behavior when passed an empty list explicitly."""
+    retriever_empty = get_hybrid_retriever([])
+    assert retriever_empty is None
+
+# --- Integration Check Simulation ---
+@pytest.mark.parametrize("query, expected_count", [
+    ("artifact", 4),  # Expected based on direct mentions
+    ("conspiracy", 1), # Expected based on strong semantic link
+    ("strategy", 1)    # Expected based on specific term
+])
+def test_integration_check_counts(retriever, query, expected_count):
+    """Simulates integration check by verifying expected result count for specific queries."""
+    if retriever is None:
+        pytest.skip("Retriever could not be initialized.")
+        
+    results = retriever.retrieve(query)
+    
+    # We check if the number of top results is at least the expected count for robust checks
+    assert len(results) >= expected_count, f"Expected at least {expected_count} results for query '{query}', but got {len(results)}."
+
+# --- Bug Check: Ensure all paths are covered ---
+def test_retriever_internal_logic_stability(retriever):
+    """A generic stability test to ensure all internal math/vector operations don't crash."""
+    try:
+        query = "mission status"
+        results = retriever.retrieve(query)
+        assert results is not None
+    except Exception as e:
+        pytest.fail(f"Internal logic stability test failed with exception: {e}")
 
