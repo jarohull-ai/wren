@@ -38,3 +38,22 @@ Select another local Ollama model at launch if desired:
 ```bash
 WREN_OLLAMA_MODEL=gemma4:12b-it-qat ./run-wren-qt.sh
 ```
+
+### Global Hyprland Hotkey (`Super + W`)
+
+Add to `~/.config/hypr/bindings.conf` (or `hyprland.conf`):
+
+```ini
+bind = SUPER, W, exec, ~/Work/wren/tools/toggle-wren-qt.sh
+```
+
+### Quick Chat Commands
+
+- `/do <task>` — run local Linux / `workbench/` task via Goose
+- `/web <url or query>` — browse URL (Playwright) or search web (`tools/research.py`)
+- `/learn <topic>` — research online and save a Markdown knowledge card to `Wren-Knowledge/` in Vault
+- `/worker <subtask>` — run 3-layer local Ollama micro-swarm with automated verification gate
+- `/screen [question]` (or `👁` button) — capture screen (`grim`) + OCR (`tesseract`) and analyze
+- `/remind HH:MM <text>` — schedule daily desktop + voice reminder (`self/schedule.json`)
+- `/mail [jaro|wren] [unread|search <q>]` & `/mail send to | subject | body` — dual-profile local IMAP/SMTP
+- `/note Title | Content` — save Markdown note directly to Obsidian Vault

@@ -368,6 +368,22 @@ ApplicationWindow {
                                 }
                             }
                             ToolButton {
+                                id: screenBtn
+                                text: "\uD83D\uDC41"
+                                font.pixelSize: 16
+                                enabled: !chatSending
+                                onClicked: {
+                                    var q = chatInput.text.trim()
+                                    var cmd = q.length ? ("/screen " + q) : "/screen"
+                                    chatLog.append({ who: "You", text: cmd })
+                                    chatList.positionViewAtEnd()
+                                    chatInput.text = ""
+                                    chatSending = true
+                                    feed.sendChat(cmd)
+                                }
+                                ToolTip.text: qsTr("Capture & analyze screen (grim + OCR)"); ToolTip.visible: hovered
+                            }
+                            ToolButton {
                                 id: micBtn
                                 text: feed.micListening ? "\uD83D\uDD34" : "\uD83C\uDFA4"
                                 font.pixelSize: 16

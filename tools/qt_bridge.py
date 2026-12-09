@@ -28,6 +28,7 @@ SWITCHES_PATH = BASE / "self" / "switches.json"
 MEMORIES_PATH = BASE / "self" / "memories.json"
 HEARTBEAT_PATH = BASE / "self" / "system_heartbeat.json"
 CHAT_HISTORY_PATH = BASE / "self" / "qt_chat_history.json"
+SCHEDULE_PATH = BASE / "self" / "schedule.json"
 TASKS_PATH = BASE / "self" / "tasks.md"
 VOICES_DIR = BASE / "voices"
 DEFAULT_OLLAMA_MODEL = "gemma4:e4b-it-qat"
@@ -505,6 +506,7 @@ def _handle_heartbeat() -> dict:
         alerts.append(f"Low battery ({bat_pct}%)")
     if alerts:
         _notify_alerts(alerts)
+    _check_schedule_reminders()
 
     sw = _read_switches()
     memories = _read_live_memories(50)
@@ -1119,8 +1121,124 @@ def _handle_mail(arg: str) -> dict:
         return {"ok": True, "cmd": "chat", "reply": f"[Mail read error] {exc}", "model": "mail", "rule_only": True, "latency_ms": 0.0}
 
 
+def _read_schedule() -> list[dict]:
+    try:
+        if SCHEDULE_PATH.exists():
+            data = json.loads(SCHEDULE_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+    except Exception:
+        pass
+    return []
+
+
+def _write_schedule(items: list[dict]) -> None:
+    SCHEDULE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SCHEDULE_PATH.write_text(json.dumps(items, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _check_schedule_reminders() -> None:
+    items = _read_schedule()
+    if not items:
+        return
+    now_hm = time.strftime("%H:%M")
+    today = time.strftime("%Y-%m-%d")
+    changed = False
+    for it in items:
+        if it.get("done") or it.get("notified_date") == today:
+            continue
+        hm = str(it.get("time") or "")
+        if hm and hm <= now_hm:
+            msg = str(it.get("text") or "Reminder")
+            it["notified_date"] = today
+            changed = True
+            try:
+                subprocess.Popen(
+                    ["notify-send", "-a", "Wren", "-u", "normal", f"Wren Reminder ({hm})", msg],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except Exception:
+                pass
+            if _read_switches().get("voice", False):
+                _speak_async(f"Przypomnienie na {hm}: {msg}")
+    if changed:
+        _write_schedule(items)
+
+
+def _handle_remind(arg: str) -> dict:
+    clean = (arg or "").strip()
+    if not clean or clean.lower() == "list":
+        items = _read_schedule()
+        if not items:
+            return {"ok": True, "cmd": "chat", "reply": "No reminders scheduled. Add one with `/remind 14:30 Call client`.", "model": "schedule", "rule_only": True, "latency_ms": 0.0}
+        lines = [f"- `{it.get('time', '')}` — {it.get('text', '')}" + (" ✓" if it.get("notified_date") == time.strftime("%Y-%m-%d") else "") for it in items]
+        return {"ok": True, "cmd": "chat", "reply": "**Scheduled reminders:**\n" + "\n".join(lines), "model": "schedule", "rule_only": True, "latency_ms": 0.0}
+    if clean.lower() == "clear":
+        _write_schedule([])
+        return {"ok": True, "cmd": "chat", "reply": "Cleared all scheduled reminders.", "model": "schedule", "rule_only": True, "latency_ms": 0.0}
+    import re
+    m = re.match(r"^(\d{1,2}:\d{2})\s+(.+)$", clean)
+    if not m:
+        return {"ok": True, "cmd": "chat", "reply": "Usage: `/remind HH:MM <message>` (e.g. `/remind 15:00 Standup`), `/remind`, or `/remind clear`.", "model": "schedule", "rule_only": True, "latency_ms": 0.0}
+    hm = f"{int(m.group(1).split(':')[0]):02d}:{int(m.group(1).split(':')[1]):02d}"
+    msg = m.group(2).strip()
+    items = _read_schedule()
+    items.append({"time": hm, "text": msg, "notified_date": ""})
+    items.sort(key=lambda x: x.get("time", ""))
+    _write_schedule(items)
+    return {"ok": True, "cmd": "chat", "reply": f"Reminder set for **`{hm}`**: {msg}", "model": "schedule", "rule_only": True, "latency_ms": 0.0}
+
+
+def _handle_screen_ask(question: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("screen", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Screen vision is OFF — enable 'Screen vision (OCR)' in the Switches tab first.",
+            "model": "screen",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    t0 = time.monotonic()
+    shot = "/tmp/wren-screen.png"
+    _emit({"ok": True, "cmd": "term_start", "task": "Screen capture & OCR"})
+    try:
+        subprocess.check_call(["grim", shot], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        _emit({"ok": True, "cmd": "term_line", "line": f"✓ Captured screen -> {shot}"})
+        ocr = subprocess.check_output(["tesseract", shot, "stdout", "--psm", "6"], text=True, stderr=subprocess.DEVNULL, timeout=15).strip()
+        _emit({"ok": True, "cmd": "term_line", "line": f"✓ OCR extracted {len(ocr)} chars"})
+        from gui import chat as gui_chat
+        from tools import runner as _runner
+        orig_sys = _runner.SYSTEM_PROMPT
+        try:
+            q = question.strip() or "Opisz krótko co widać na ekranie i czy jest tam jakiś błąd lub ważna informacja."
+            prompt = f"User asked about their current Linux screen: {q}\n\nOCR text captured from screen:\n{ocr[:2600]}"
+            res = gui_chat.chat_turn(prompt)
+            reply = res.get("reply") or f"Screen OCR ({len(ocr)} chars):\n{ocr[:1200]}"
+        finally:
+            _runner.SYSTEM_PROMPT = orig_sys
+    except Exception as exc:
+        _emit({"ok": True, "cmd": "term_line", "line": f"✗ Error: {exc}"})
+        reply = f"[Screen error] {exc}"
+    dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    _emit({"ok": True, "cmd": "term_end", "rc": 0, "latency_ms": dt_ms})
+    if reply and sw.get("voice", False):
+        _speak_async(reply)
+    return {"ok": True, "cmd": "chat", "reply": reply, "model": "screen", "rule_only": False, "latency_ms": dt_ms}
+
+
 def _handle_chat(text: str) -> dict:
     stripped = (text or "").strip()
+    if stripped.lower().startswith("/remind ") or stripped.lower() == "/remind":
+        res = _handle_remind(stripped[7:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/screen ") or stripped.lower() == "/screen":
+        res = _handle_screen_ask(stripped[7:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
     if stripped.lower().startswith("/mail ") or stripped.lower() == "/mail":
         res = _handle_mail(stripped[5:].strip())
         _append_chat_history(stripped, res.get("reply") or "")
