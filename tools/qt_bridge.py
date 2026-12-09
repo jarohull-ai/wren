@@ -647,7 +647,8 @@ def _handle_goose_do(task_text: str) -> dict:
     env["NO_COLOR"] = "1"
     goose_prompt = (
         "Context: You are executing a local Linux task on behalf of Wren, a local AI companion on Arch Linux (Omarchy/Hyprland). "
-        "Be concise.\nTask: " + task_text
+        "Always use non-interactive standard Linux CLI tools (uptime, free -h, df -h, ps, ss, systemctl) — never htop, top, or less — "
+        "execute commands directly instead of just printing them, and be concise.\nTask: " + task_text
     )
     proc = subprocess.Popen(
         [goose_bin, "run", "--no-session", "--text", goose_prompt],
