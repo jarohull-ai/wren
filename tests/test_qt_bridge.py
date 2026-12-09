@@ -337,10 +337,12 @@ def test_camera_switch_gate_and_duplex_cooldown(isolated_paths):
 
 
 def test_autonomy_interval_local_vs_cloud(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    from tools import autonomous_loop as al
+
     isolated_paths["switches"].write_text(json.dumps({"ollama_model": "gemma4-wren:latest"}), encoding="utf-8")
     monkeypatch.setattr(qb, "_goose_uses_local_provider", lambda: True)
     secs, mode = qb._autonomy_sleep_seconds()
-    assert secs == 15 and mode == "local"
+    assert secs == 45 and mode == "local"
 
     isolated_paths["switches"].write_text(json.dumps({"ollama_model": "api:gemini:gemini-3.5-flash-lite"}), encoding="utf-8")
     secs, mode = qb._autonomy_sleep_seconds()
@@ -350,3 +352,9 @@ def test_autonomy_interval_local_vs_cloud(isolated_paths, monkeypatch: pytest.Mo
     monkeypatch.setattr(qb, "_goose_uses_local_provider", lambda: False)
     secs, mode = qb._autonomy_sleep_seconds()
     assert secs == 180 and mode == "cloud"
+
+    # Deterministic auto-check [x] when planner forgets after verified PASS
+    plan = "- [x] Done step\n- [ ] Fix test_episodic_consolidator.py imports\n- [ ] Build bench_hybrid.py"
+    updated = al._ensure_step_checked(plan, plan, "DO: Fix test_episodic_consolidator.py and run pytest")
+    assert "- [x] Fix test_episodic_consolidator.py imports" in updated
+    assert "- [ ] Build bench_hybrid.py" in updated

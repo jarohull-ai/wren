@@ -926,16 +926,26 @@ def _handle_goose_do(task_text: str) -> dict:
         f"ISOLATED SUB-REPO: Your working directory is ALREADY `{run_cwd}` (all relative paths like tools/ and tests/ are inside this directory; NEVER cd to parent directories or touch parent git). "
         if run_cwd != BASE else ""
     )
-    goose_prompt = (
-        "Context: You are executing a local Linux task on behalf of Wren, a local AI companion on Arch Linux (Omarchy/Hyprland). "
-        "Always use non-interactive standard Linux CLI tools (uptime, free -h, df -h, ps, ss, systemctl) — never htop, top, or less. "
-        "SAFETY: NEVER run sudo, pacman, or touch /etc/ or sudoers; prefer LC_ALL=C and python3/awk over bc. "
+    goose_system = (
+        "You are an autonomous local Linux coding executor on Arch Linux (Omarchy/Hyprland). "
+        "NEVER greet, introduce yourself, or list your skills — IMMEDIATELY invoke developer write/edit/shell tools to complete the user's task. "
+        "Always use non-interactive CLI tools (never htop/top/less), NEVER run sudo/pacman or touch /etc/ or sudoers, prefer LC_ALL=C and python3/awk over bc. "
         f"{cwd_note}"
-        "TOKEN EFFICIENCY: Python & pytest are already on PATH via .venv; avoid cat-ing entire large files (>200 lines) — use grep, head/tail, or targeted line ranges so you stay well within token/min limits. "
-        "Execute commands directly instead of just printing them, and be concise.\nTask: " + effective_task
+        "Python & pytest are already on PATH via .venv; avoid cat-ing entire large files (>200 lines) — use grep, head/tail, or targeted ranges."
     )
+    goose_text = "Execute this engineering task right now using your developer tools (do not greet): " + effective_task
     proc = subprocess.Popen(
-        [goose_bin, "run", "--no-session", "--text", goose_prompt],
+        [
+            goose_bin,
+            "run",
+            "--no-session",
+            "--max-tool-repetitions",
+            "3",
+            "--system",
+            goose_system,
+            "--text",
+            goose_text,
+        ],
         cwd=str(run_cwd),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -2117,7 +2127,7 @@ def _autonomy_sleep_seconds() -> tuple[int, str]:
     wren_is_cloud = active_model.startswith("api:")
     goose_is_local = _goose_uses_local_provider()
     if not wren_is_cloud and goose_is_local:
-        return max(5, int(os.environ.get("WREN_AUTO_LOCAL_INTERVAL", "15"))), "local"
+        return max(5, int(os.environ.get("WREN_AUTO_LOCAL_INTERVAL", "45"))), "local"
     return max(30, int(os.environ.get("WREN_AUTO_INTERVAL", "180"))), "cloud"
 
 

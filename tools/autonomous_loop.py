@@ -202,6 +202,30 @@ def _newly_checked_items(prev_plan: str, new_plan: str) -> list[str]:
     return newly
 
 
+def _ensure_step_checked(prev_plan: str, proposed_plan: str, action: str) -> str:
+    """After a verified PASS, deterministically mark the executed `[ ]` item `[x]` if planner forgot."""
+    if not prev_plan:
+        return proposed_plan
+    if proposed_plan and (_newly_checked_items(prev_plan, proposed_plan) or plan_is_all_checked(prev_plan)):
+        return proposed_plan
+    base = proposed_plan or prev_plan
+    lines = base.splitlines()
+    unchecked_idxs = [i for i, ln in enumerate(lines) if re.match(r"^\s*-\s*\[\s\]", ln)]
+    if not unchecked_idxs:
+        return base
+    act_tokens = {w for w in re.findall(r"[a-zA-Z0-9_.-]{4,}", (action or "").lower())}
+    best_i = unchecked_idxs[0]
+    best_score = -1
+    for i in unchecked_idxs:
+        ln_tokens = {w for w in re.findall(r"[a-zA-Z0-9_.-]{4,}", lines[i].lower())}
+        score = len(act_tokens & ln_tokens)
+        if score > best_score:
+            best_score = score
+            best_i = i
+    lines[best_i] = re.sub(r"^(\s*-\s*)\[\s\]", r"\1[x]", lines[best_i], count=1)
+    return "\n".join(lines)
+
+
 def _extract_workbench_paths(text: str) -> list[Path]:
     found: list[Path] = []
     seen: set[str] = set()
@@ -697,8 +721,9 @@ def run_one_cycle(
         _log(f"✓ {wd_msg}")
 
     # Only commit the updated [x] plan once BOTH gates passed!
-    if proposed_plan:
-        write_plan(proposed_plan)
+    final_plan = _ensure_step_checked(prev_plan, proposed_plan, action)
+    if final_plan:
+        write_plan(final_plan)
     append_journal(vault_dir, step_num, action, summary, audit=audit_note)
     return {"ok": True, "action": action, "summary": summary, "audit": audit_note}
 
