@@ -24,5 +24,3 @@ def test_contradictions_state_opposition():
     assert len(contradictions) > 0
     rule = contradictions[0][2]
     assert "Rule 2" in rule
-
-# Add other test cases here if they exist and need fixing.
