@@ -753,7 +753,8 @@ def _heartbeat_context_line() -> str:
             if sw.get("browser_web", False):
                 cap_hints.append(
                     "Live Browser is ON: when the user asks for live web data (prices, news, weather, URLs), "
-                    "NEVER say you will check later — reply ONLY with [[WEB: <short search query or URL>]] so the system fetches it right now."
+                    "NEVER say you will check later — reply ONLY with [[WEB: <short search query or URL>]] so the system fetches it right now. "
+                    "When the user asks you to learn/study a new topic and save knowledge for future use, reply ONLY with [[LEARN: <topic>]]."
                 )
             if sw.get("app_control", False):
                 cap_hints.append(
@@ -942,8 +943,78 @@ def _handle_gui_control(arg: str) -> dict:
     return {"ok": True, "cmd": "chat", "reply": reply, "model": "gui", "rule_only": True, "latency_ms": 0.0}
 
 
+def _handle_learn(topic: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("browser_web", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Browser & Web is OFF — enable 'Browser & Web (/web · Playwright)' in the Switches tab first to learn new topics online.",
+            "model": "learn",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    clean_topic = (topic or "").strip()
+    if not clean_topic:
+        return {"ok": True, "cmd": "chat", "reply": "Usage: `/learn <topic>`", "model": "learn", "rule_only": True, "latency_ms": 0.0}
+    import re
+    t0 = time.monotonic()
+    print(json.dumps({"ok": True, "cmd": "term_start", "task": f"Learn: {clean_topic}"}, ensure_ascii=False), flush=True)
+    print(json.dumps({"ok": True, "cmd": "term_line", "line": f"→ Researching: {clean_topic}"}, ensure_ascii=False), flush=True)
+    try:
+        from tools import research as wren_research
+        from gui import chat as gui_chat
+        from tools import runner as _runner
+        res = wren_research.search(clean_topic)
+        hits = (res.get("results") or [])[:6]
+        if not res.get("ok") or not hits:
+            err = res.get("error") or "No search results found."
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ {err}"}, ensure_ascii=False), flush=True)
+            dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+            print(json.dumps({"ok": True, "cmd": "term_end", "rc": 1, "latency_ms": dt_ms}, ensure_ascii=False), flush=True)
+            return {"ok": True, "cmd": "chat", "reply": f"[Learn error] {err}", "model": "learn", "rule_only": True, "latency_ms": dt_ms}
+        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Found {len(hits)} sources — synthesizing knowledge card..."}, ensure_ascii=False), flush=True)
+        sources_md = "\n".join(f"- {h.get('title', '')}: {h.get('snippet', '')} ({h.get('url', '')})" for h in hits)
+        orig_sys = _runner.SYSTEM_PROMPT
+        try:
+            prompt = (
+                f"Create a concise, structured Markdown knowledge note about: {clean_topic}\n"
+                "Write in the same language as the topic. Include: 1) Short overview, 2) Key facts/concepts, 3) Practical notes.\n"
+                "Do NOT output [[WEB:...]] or [[LEARN:...]].\n\n"
+                f"Sources:\n{sources_md}"
+            )
+            synth = gui_chat.chat_turn(prompt)
+            body = (synth.get("reply") or "").strip() or sources_md
+        finally:
+            _runner.SYSTEM_PROMPT = orig_sys
+        slug = re.sub(r"[^a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ_-]+", "-", clean_topic).strip("-")[:60] or "topic"
+        rel = f"Wren-Knowledge/{slug}.md"
+        p = _safe_vault_path(rel)
+        if p is not None:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            doc = (
+                f"# {clean_topic}\n\n"
+                f"*Learned by Wren on {time.strftime('%Y-%m-%d %H:%M')}*\n\n"
+                f"{body}\n\n"
+                f"## Sources\n{sources_md}\n"
+            )
+            p.write_text(doc, encoding="utf-8")
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Saved to Vault: {rel}"}, ensure_ascii=False), flush=True)
+        reply = f"Nauczyłam się tematu **{clean_topic}** i zapisałam kartę wiedzy w Vault (`{rel}`).\n\n{body}"
+    except Exception as exc:
+        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ Error: {exc}"}, ensure_ascii=False), flush=True)
+        reply = f"[Learn error] {exc}"
+    dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    print(json.dumps({"ok": True, "cmd": "term_end", "rc": 0, "latency_ms": dt_ms}, ensure_ascii=False), flush=True)
+    return {"ok": True, "cmd": "chat", "reply": reply, "model": "learn", "rule_only": False, "latency_ms": dt_ms}
+
+
 def _handle_chat(text: str) -> dict:
     stripped = (text or "").strip()
+    if stripped.lower().startswith("/learn ") or stripped.lower() == "/learn":
+        res = _handle_learn(stripped[6:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
     if stripped.lower().startswith("/web ") or stripped.lower() == "/web":
         res = _handle_web_read(stripped[4:].strip())
         _append_chat_history(stripped, res.get("reply") or "")
@@ -982,7 +1053,11 @@ def _handle_chat(text: str) -> dict:
         import re as _re
         m_web = _re.search(r"\[\[WEB:\s*(.+?)\]\]", reply)
         m_gui = _re.search(r"\[\[GUI:\s*(.+?)\]\]", reply)
-        if m_web and _read_switches().get("browser_web", False):
+        m_learn = _re.search(r"\[\[LEARN:\s*(.+?)\]\]", reply)
+        if m_learn and _read_switches().get("browser_web", False):
+            learn_res = _handle_learn(m_learn.group(1).strip())
+            reply = learn_res.get("reply") or reply
+        elif m_web and _read_switches().get("browser_web", False):
             web_res = _handle_web_read(m_web.group(1).strip())
             _runner.SYSTEM_PROMPT = orig_sys
             followup = (
