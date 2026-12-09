@@ -76,8 +76,8 @@ def detect_contradictions(memories: List[Dict[str, Any]]) -> List[Tuple[Dict[str
                 has_neg1 = any(w in tokens1 for w in NEGATION_WORDS) and not any(w in tokens1 for w in POSITIVE_WORDS)
                 has_pos1 = any(w in tokens1 for w in POSITIVE_WORDS) and not any(w in tokens1 for w in NEGATION_WORDS)
                 
-                has_neg2 = any(w in tokens2 for w in NEGATION_WORDS) and not any(w in tokens2 for w in NEGATION_WORDS)
-                has_pos2 = any(w in tokens2 for w in POSITIVE_WORDS) and not any(w in tokens2 for w in POSITIVE_WORDS)
+                has_neg2 = any(w in tokens2 for w in NEGATION_WORDS) and not any(w in tokens2 for w in POSITIVE_WORDS)
+                has_pos2 = any(w in tokens2 for w in POSITIVE_WORDS) and not any(w in tokens2 for w in NEGATION_WORDS)
                 
                 if (has_neg1 and has_pos2) or (has_pos1 and has_neg2):
                     contradictions.append((m1, m2, "Rule 1/4: Binary opposition / Negation mismatch"))

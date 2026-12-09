@@ -72,25 +72,6 @@ To prevent store corruption from power loss, abrupt process termination, or conc
 4. **Fault Tolerance:** If any `OSError` occurs during serialization or writing, the previous valid store remains completely untouched, and the exception is cleanly logged and re-raised for caller handling.
 
 
----
-
-## 6. Episodic Consolidator Production Benchmark (2026-12-09 12:25:10 UTC)
-
-Automated benchmark execution using `workbench/wren-lab/bench_memory.py` over 200 synthetic noisy episodic memory entries containing deliberate semantic duplicates and multi-rule logical contradictions.
-
-### Summary Metrics
-| Metric | Measured Value | Description |
-| :--- | :--- | :--- |
-| **Input Dataset Size** | `200` entries | Synthetic conversation & system observation atoms |
-| **Consolidated Output Size** | `57` entries | Deduplicated and tiered active memory store |
-| **Duplicates Merged** | `143` | Near-duplicate items merged via Jaccard token overlap |
-| **Contradictions Detected** | `62` | Flagged across binary opposition, state conflict, and numeric threshold rules |
-| **Compression Ratio** | `0.285` | Ratio of output size to input size (Output / Input) |
-| **Processing Latency** | `39.12 ms` | Total execution time for ingestion, decay, deduplication, and tiering |
-| **Tier Distribution** | Hot: `18`, Warm: `24`, Cold: `15` | Memory items categorized by decayed importance and recency |
-
-
----
 
 ## 6. Episodic Consolidator Production Benchmark (2026-12-09 12:28:30 UTC)
 
