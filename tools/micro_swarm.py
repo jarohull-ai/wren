@@ -70,19 +70,17 @@ def run_worker(
 
     for attempt in range(1, max(1, max_attempts) + 1):
         _log(f"→ Worker [{model}] attempt {attempt}/{max_attempts}...")
-        res = ollama.chat(
+        res = ollama.generate(
             model=model,
-            messages=[
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": prompt},
-            ],
-            timeout=90,
+            user_text=prompt,
+            system_prompt=sys_prompt,
+            timeout_s=90,
         )
         if not res.get("ok"):
             last_gate = f"Ollama error: {res.get('error', 'unknown')}"
             _log(f"✗ {last_gate}")
             continue
-        last_out = (res.get("reply") or res.get("content") or "").strip()
+        last_out = (res.get("text") or res.get("reply") or "").strip()
         ok_gate, last_gate = verify_output(last_out)
         if ok_gate:
             _log(f"✓ Gate: {last_gate}")
