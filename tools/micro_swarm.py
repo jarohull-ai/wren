@@ -16,6 +16,8 @@ from tools import ollama
 
 PREFERRED_WORKERS = (
     "gemma4:e4b-it-qat",
+    "gemma4-wren:latest",
+    "gemma4:e2b",
     "gemma3:4b",
     "llama3.2:3b",
     "gemma3:1b",

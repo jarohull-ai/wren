@@ -1516,17 +1516,17 @@ def _handle_screen_ask(question: str) -> dict:
 
 
 def _pick_vision_ollama_model() -> str:
-    """Pick a local multimodal Ollama model (prefers gemma3 / gemma4 / llava / qwen2.5vl)."""
+    """Pick a local multimodal Ollama model (prefers gemma4-wren / gemma4 / gemma3 / llava)."""
     try:
         ping = ollama.ping(timeout=2)
         models = [m.get("name", "") if isinstance(m, dict) else str(m) for m in (ping.get("models") or [])]
-        for pref in ("gemma3:4b", "gemma4", "gemma3", "llava", "moondream", "qwen2.5vl", "minicpm-v"):
+        for pref in ("gemma4-wren", "gemma4:e2b", "gemma4", "gemma3:4b", "gemma3", "llava", "moondream", "qwen2.5vl", "minicpm-v"):
             for m in models:
                 if pref in m.lower():
                     return m
     except Exception:
         pass
-    return "gemma3:4b"
+    return "gemma4-wren:latest"
 
 
 def _handle_camera_ask(question: str) -> dict:
@@ -1578,6 +1578,7 @@ def _handle_camera_ask(question: str) -> dict:
         payload = json.dumps({
             "model": vmodel,
             "stream": False,
+            "think": False,
             "messages": [
                 {
                     "role": "system",
