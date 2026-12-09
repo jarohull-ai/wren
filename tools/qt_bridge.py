@@ -1850,19 +1850,22 @@ def _handsfree_worker() -> None:
 
 def _autonomous_worker() -> None:
     interval = max(30, int(os.environ.get("WREN_AUTO_INTERVAL", "180")))
-    max_steps = max(1, int(os.environ.get("WREN_AUTO_MAX_STEPS", "20")))
+    max_steps = max(1, int(os.environ.get("WREN_AUTO_MAX_STEPS", "40")))
     step = 0
     while True:
         time.sleep(2.0)
         try:
             from tools import autonomous_loop as auto_loop
+            if not _read_switches().get("autonomous_loop", False):
+                step = 0
+                continue
             if not auto_loop.should_continue(step, max_steps):
                 continue
             if _CHAT_BUSY or _MIC_BUSY:
                 continue
             step += 1
             _emit({"ok": True, "cmd": "term_start", "task": f"Autonomy step {step}/{max_steps}"})
-            res = auto_loop.run_one_cycle(step, _vault_dir(), _handle_goose_do, _handle_learn)
+            res = auto_loop.run_one_cycle(step, _vault_dir(), _handle_goose_do, _handle_learn, _handle_worker)
             _emit({"ok": True, "cmd": "term_line", "line": f"✓ Step {step} ({res.get('action', '')}): {res.get('summary', '')[:180]}"})
             _emit({"ok": True, "cmd": "term_done", "rc": 0, "latency_ms": 0.0})
             for _ in range(interval):

@@ -164,3 +164,18 @@ def test_tasks_add_toggle_delete(isolated_paths, monkeypatch: pytest.MonkeyPatch
 
     hb = qb._handle_task_delete(0)
     assert hb["tasks"] == []
+
+
+def test_autonomous_loop_safety_and_journal(tmp_path: Path):
+    from tools import autonomous_loop as al
+
+    assert al.is_safe_task("DO: pytest workbench/test_app.py")[0] is True
+    assert al.is_safe_task("DO: sudo pacman -S foo")[0] is False
+    assert al.is_safe_task("DO: cat ~/.config/goose/secrets.yaml")[0] is False
+    assert al.is_safe_task("DO: git push --force origin main")[0] is False
+
+    al.append_journal(tmp_path, 1, "DO: create hello.py", "Created hello.py")
+    al.append_journal(tmp_path, 2, "DO: pytest workbench/test_hello.py", "1 passed")
+    recent, last_act = al.read_recent_journal(tmp_path, max_entries=2)
+    assert "Step 1" in recent and "Step 2" in recent
+    assert last_act == "DO: pytest workbench/test_hello.py"
