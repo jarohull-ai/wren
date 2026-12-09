@@ -1072,8 +1072,59 @@ def _handle_worker(task: str) -> dict:
     return {"ok": bool(res.get("ok")), "cmd": "chat", "reply": reply, "model": res.get("model", "worker"), "rule_only": False, "latency_ms": dt_ms, "escalate": bool(res.get("escalate"))}
 
 
+def _handle_mail(arg: str) -> dict:
+    from tools import email_client
+    sw = _read_switches()
+    clean = (arg or "").strip()
+    low = clean.lower()
+    if low.startswith("send "):
+        if not sw.get("email_send_wren", False):
+            return {
+                "ok": True,
+                "cmd": "chat",
+                "reply": "Wren Email Send is OFF — enable 'Email · Wren send (SMTP · /mail send)' in the Switches tab first.",
+                "model": "mail",
+                "rule_only": True,
+                "latency_ms": 0.0,
+            }
+        parts = [p.strip() for p in clean[5:].split("|", 2)]
+        if len(parts) < 3 or not parts[0]:
+            return {"ok": True, "cmd": "chat", "reply": "Usage: `/mail send recipient@example.com | Subject | Body`", "model": "mail", "rule_only": True, "latency_ms": 0.0}
+        try:
+            res = email_client.send_as_wren(parts[0], parts[1], parts[2])
+            return {"ok": True, "cmd": "chat", "reply": f"Sent email from `{res['from']}` to `{res['to']}` (Subject: **{res['subject']}**).", "model": "mail", "rule_only": True, "latency_ms": 0.0}
+        except Exception as exc:
+            return {"ok": True, "cmd": "chat", "reply": f"[Mail send error] {exc}", "model": "mail", "rule_only": True, "latency_ms": 0.0}
+
+    profile = "wren" if low.startswith("wren") else "jaro"
+    rest = clean[4:].strip() if low.startswith(("jaro", "wren")) else clean
+    need_sw = "email_read_wren" if profile == "wren" else "email_read_jaro"
+    if not sw.get(need_sw, False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": f"Email read for '{profile}' is OFF — enable '{need_sw}' in the Switches tab first.",
+            "model": "mail",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    query = rest[7:].strip() if rest.lower().startswith("search ") else ("UNSEEN" if rest.lower() in ("", "unread", "unseen") else rest)
+    try:
+        msgs = email_client.fetch_messages(profile=profile, query=query, limit=6)
+        if not msgs:
+            return {"ok": True, "cmd": "chat", "reply": f"**[{profile} inbox]** No matching messages.", "model": "mail", "rule_only": True, "latency_ms": 0.0}
+        lines = [f"- **{m['subject']}** — {m['from']} ({m['date']})" for m in msgs]
+        return {"ok": True, "cmd": "chat", "reply": f"**[{profile} inbox · {len(msgs)} messages]**\n" + "\n".join(lines), "model": "mail", "rule_only": True, "latency_ms": 0.0}
+    except Exception as exc:
+        return {"ok": True, "cmd": "chat", "reply": f"[Mail read error] {exc}", "model": "mail", "rule_only": True, "latency_ms": 0.0}
+
+
 def _handle_chat(text: str) -> dict:
     stripped = (text or "").strip()
+    if stripped.lower().startswith("/mail ") or stripped.lower() == "/mail":
+        res = _handle_mail(stripped[5:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
     if stripped.lower().startswith("/worker ") or stripped.lower() == "/worker":
         res = _handle_worker(stripped[7:].strip())
         _append_chat_history(stripped, res.get("reply") or "")
