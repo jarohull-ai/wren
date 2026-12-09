@@ -321,7 +321,11 @@ def _clean_tts_text(text: str) -> str:
     import re
     t = re.sub(r"[*_`#]+", "", text or "")
     t = re.sub(r"\s+", " ", t).strip()
-    return t[:800]
+    if len(t) <= 6000:
+        return t
+    cut = t[:6000]
+    last_end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    return cut[: last_end + 1] if last_end > 200 else cut
 
 
 def _stop_speaking() -> int:
