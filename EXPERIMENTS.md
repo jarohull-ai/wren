@@ -106,3 +106,14 @@ Automated benchmark execution using `workbench/wren-lab/bench_memory.py` over 20
 | **Compression Ratio** | `0.285` | Ratio of output size to input size (Output / Input) |
 | **Processing Latency** | `38.62 ms` | Total execution time for ingestion, decay, deduplication, and tiering |
 | **Tier Distribution** | Hot: `18`, Warm: `24`, Cold: `15` | Memory items categorized by decayed importance and recency |
+
+
+---
+
+## 7. Next Milestone: Advanced Long-Term Memory Integration & Distributed Scaling (2026-12-09)
+
+As Wren’s cumulative episodic memory scales beyond local single-file JSON limits, Milestone 2 establishes advanced architectural foundations outlined in [`NEXT_MILESTONE.md`](NEXT_MILESTONE.md):
+
+- **Hybrid BM25 + Dense Semantic Retrieval:** Combining exact keyword matching with local vector embeddings (`all-MiniLM-L6-v2`) and Reciprocal Rank Fusion (RRF) for optimal context recall.
+- **Asynchronous Episodic Pruning & Summarization Daemon:** Autonomous background consolidation routines performing entropic importance decay and cold-tier cluster summarization without blocking active conversational threads.
+- **Distributed Vector Index Scaling:** Sharded HNSW / FAISS indexing with memory-mapped persistence (`mmap`), primary-replica Raft state synchronization, and sub-15ms ANN query latency across $10^6$ vectors.
