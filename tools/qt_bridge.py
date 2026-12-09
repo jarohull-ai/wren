@@ -750,6 +750,11 @@ def _heartbeat_context_line() -> str:
             )
             sw = _read_switches()
             cap_hints = []
+            if sw.get("subagent_worker", False):
+                cap_hints.append(
+                    "Local Subagent (micro-swarm) is ON: to delegate heavy/repetitive drafting, summaries, or code snippets to your free local Ollama Worker (with automated verification gate), "
+                    "reply ONLY with [[WORKER: <clear subtask>]]."
+                )
             if sw.get("goose_hands", False):
                 cap_hints.append(
                     "Live Terminal/Code Agent (Goose) is ON: when the user asks you to create/edit files, write scripts in workbench/, run tests, or run shell commands, "
@@ -1036,8 +1041,43 @@ def _working_memory_context() -> str:
     return "\n".join(parts) + "\n"
 
 
+def _handle_worker(task: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("subagent_worker", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Local Subagent is OFF — enable 'Local Subagent (micro-swarm · /worker)' in the Switches tab first.",
+            "model": "worker",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    clean = (task or "").strip()
+    if not clean:
+        return {"ok": True, "cmd": "chat", "reply": "Usage: `/worker <subtask>`", "model": "worker", "rule_only": True, "latency_ms": 0.0}
+    from tools import micro_swarm
+    t0 = time.monotonic()
+    _emit({"ok": True, "cmd": "term_start", "task": f"Worker: {clean[:80]}"})
+    res = micro_swarm.run_worker(
+        clean,
+        max_attempts=2,
+        log_fn=lambda line: _emit({"ok": True, "cmd": "term_line", "line": line}),
+    )
+    dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    _emit({"ok": True, "cmd": "term_end", "rc": 0 if res.get("ok") else 1, "latency_ms": dt_ms})
+    if res.get("ok"):
+        reply = f"**[Worker · {res['model']} · {res['gate']}]**\n\n{res['output']}"
+    else:
+        reply = f"**[Worker ESCALATE · {res['model']} · {res['gate']}]**\n\n{res['output']}"
+    return {"ok": bool(res.get("ok")), "cmd": "chat", "reply": reply, "model": res.get("model", "worker"), "rule_only": False, "latency_ms": dt_ms, "escalate": bool(res.get("escalate"))}
+
+
 def _handle_chat(text: str) -> dict:
     stripped = (text or "").strip()
+    if stripped.lower().startswith("/worker ") or stripped.lower() == "/worker":
+        res = _handle_worker(stripped[7:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
     if stripped.lower().startswith("/learn ") or stripped.lower() == "/learn":
         res = _handle_learn(stripped[6:].strip())
         _append_chat_history(stripped, res.get("reply") or "")
@@ -1091,7 +1131,23 @@ def _handle_chat(text: str) -> dict:
         m_gui = _re.search(r"\[\[GUI:\s*(.+?)\]\]", reply)
         m_learn = _re.search(r"\[\[LEARN:\s*(.+?)\]\]", reply)
         m_do = _re.search(r"\[\[DO:\s*(.+?)\]\]", reply)
-        if m_do and _read_switches().get("goose_hands", False):
+        m_worker = _re.search(r"\[\[WORKER:\s*(.+?)\]\]", reply)
+        if m_worker and _read_switches().get("subagent_worker", False):
+            w_res = _handle_worker(m_worker.group(1).strip())
+            _runner.SYSTEM_PROMPT = orig_sys
+            if w_res.get("escalate"):
+                followup = (
+                    f"User asked: {text}\n\nYour local Worker failed verification ({w_res.get('reply', '')[:400]}).\n"
+                    "Take over as Architect and answer the user directly in their language. Do NOT output [[WORKER:...]]."
+                )
+            else:
+                followup = (
+                    f"User asked: {text}\n\nVerified local Worker output:\n{w_res.get('reply', '')}\n\n"
+                    "Review briefly and present the final answer to the user in their language. Do NOT output [[WORKER:...]]."
+                )
+            res = gui_chat.chat_turn(followup)
+            reply = res.get("reply") or w_res.get("reply") or ""
+        elif m_do and _read_switches().get("goose_hands", False):
             do_res = _handle_goose_do(m_do.group(1).strip())
             reply = do_res.get("reply") or reply
         elif m_learn and _read_switches().get("browser_web", False):

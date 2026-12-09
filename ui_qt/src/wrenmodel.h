@@ -302,6 +302,7 @@ private:
             {"browser_web", tr("Browser & Web (/web · Playwright)")},
             {"app_control", tr("App & Mouse control (/gui · Hyprland)")},
             {"working_memory", tr("Working memory & Active Plan")},
+            {"subagent_worker", tr("Local Subagent (micro-swarm · /worker)")},
             {"autonomous_loop", tr("Autonomous loop (mini-AGI · safe)")},
             {"memory_write", tr("Memory write")},
             {"memory_recall", tr("Memory recall")},
