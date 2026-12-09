@@ -179,3 +179,5 @@ def test_autonomous_loop_safety_and_journal(tmp_path: Path):
     recent, last_act = al.read_recent_journal(tmp_path, max_entries=2)
     assert "Step 1" in recent and "Step 2" in recent
     assert last_act == "DO: pytest workbench/test_hello.py"
+    assert al.is_stub_shortcut('DO: python3 -c "open(\'x.py\', \'w\').write(\'# stub\')"') is True
+    assert al.is_stub_shortcut("DO: Implement full EpisodicConsolidator class and run pytest") is False

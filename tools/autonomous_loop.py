@@ -113,6 +113,21 @@ def _norm_action(act: str) -> str:
     return re.sub(r"\s+", " ", (act or "").strip().lower())
 
 
+def is_stub_shortcut(action: str) -> bool:
+    """Detect lazy shell one-liners or placeholder stub writes in DO: actions."""
+    low = (action or "").strip().lower()
+    if not low.startswith("do:"):
+        return False
+    body = low[3:].strip()
+    if re.search(r"\bpython3?\s+-c\b", body) and any(k in body for k in ("open(", "write(", "stub", "pass")):
+        return True
+    if re.search(r"\b(echo|cat)\b.*>\s*\S+\.(py|md)", body) and len(body) < 220:
+        return True
+    if "stub" in body and ("create" in body or "add" in body or "write" in body):
+        return True
+    return False
+
+
 def _call_planner_llm(prompt: str) -> str:
     try:
         from tools import qt_bridge as _qb
@@ -155,25 +170,38 @@ def run_one_cycle(step_num: int, vault_dir: Path, run_do_fn, run_learn_fn, run_w
         f"{journal_block}"
         f"Current workbench/ files: {', '.join(wb_files) or '(empty)'}\n\n"
         "Rules:\n"
-        "1. Pick the FIRST unchecked `[ ]` item from the plan and execute ONE concrete, verifiable step (write code, run pytest/python tests, inspect results, or research).\n"
+        "1. Pick the FIRST unchecked `[ ]` item from the plan and execute ONE concrete, verifiable step (write full production code, write real edge-case tests, run pytest/benchmarks, or research).\n"
         "2. In PLAN:, mark the step you are executing NOW as `[x]`. If ALL items are already `[x]`, create a fresh next-milestone 3-4 item checklist building on existing workbench/ work.\n"
         "3. NEVER repeat the exact same action from the previous step. Always advance forward.\n"
         "4. Work strictly inside workbench/ (never use sudo, pacman, /etc/, or modify credentials).\n"
+        "5. For DO: actions, ALWAYS write a clear natural-language engineering instruction for Goose (describing exact classes, functions, edge cases, and commands to run, e.g. 'Read LAB_MISSION.md and implement the full EpisodicConsolidator class in workbench/wren-lab/tools/episodic_consolidator.py with dedup, contradiction detection, decay, and atomic JSON I/O'). NEVER output raw shell one-liners like `python3 -c \"open(...).write(...)\"` and NEVER create placeholder stubs (`# stub`, `pass`, `assert True`).\n"
         "Reply in this exact format:\n"
         "PLAN:\n<updated 3-5 line markdown checklist with [x] and [ ]>\n"
-        f"ACTION:\n<DO: <concrete workbench task> OR LEARN: <topic>{worker_opt}>\n"
+        f"ACTION:\n<DO: <clear natural-language engineering task for Goose> OR LEARN: <topic>{worker_opt}>\n"
     )
     reply = _call_planner_llm(prompt)
     m_plan = re.search(r"PLAN:\s*(.+?)(?:\nACTION:|\Z)", reply, re.S)
     m_act = re.search(r"ACTION:\s*(.+)", reply, re.S)
     action = m_act.group(1).strip().splitlines()[0].strip() if m_act else ""
 
-    # Anti-repeat guard: if LLM proposes the exact same action as last step, nudge once.
+    # Anti-repeat & anti-stub guard: nudge once if LLM repeats last action or emits a lazy shell stub.
     if action and last_action and _norm_action(action) == _norm_action(last_action):
         nudge = (
             prompt
             + f"\nIMPORTANT: You ALREADY executed `{last_action}` in the previous step. "
-            "Mark that item `[x]` and choose a DIFFERENT, NEXT concrete step (e.g. write tests, refactor, add a new module, or start the next milestone)."
+            "Mark that item `[x]` and choose a DIFFERENT, NEXT concrete step (e.g. write full implementation, write real unit tests, run benchmarks, or start the next milestone)."
+        )
+        reply2 = _call_planner_llm(nudge)
+        if reply2:
+            reply = reply2
+            m_plan = re.search(r"PLAN:\s*(.+?)(?:\nACTION:|\Z)", reply, re.S)
+            m_act = re.search(r"ACTION:\s*(.+)", reply, re.S)
+            action = m_act.group(1).strip().splitlines()[0].strip() if m_act else ""
+    elif action and is_stub_shortcut(action):
+        nudge = (
+            prompt
+            + f"\nIMPORTANT: Your proposed action `{action}` is a shell one-liner or stub shortcut, which is FORBIDDEN. "
+            "Rewrite ACTION as a natural-language engineering instruction for Goose to implement real, complete, non-stub code or comprehensive pytest tests and verify them."
         )
         reply2 = _call_planner_llm(nudge)
         if reply2:
