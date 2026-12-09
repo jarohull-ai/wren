@@ -76,34 +76,46 @@ def _list_vault_notes(limit: int = 80) -> list[dict]:
     return out
 
 
-def _vault_rag_context(query: str, max_hits: int = 3) -> str:
+def _vault_rag_context(query: str, max_hits: int = 4) -> str:
     import re
-    words = [w.lower() for w in re.findall(r"[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ0-9]{3,}", query or "")]
+    words = [w.lower() for w in re.findall(r"[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ0-9_]{3,}", query or "")]
     if not words:
         return ""
-    root = _vault_dir()
     scored = []
-    try:
-        for p in root.rglob("*.md"):
-            if any(part.startswith(".") for part in p.relative_to(root).parts):
-                continue
-            try:
-                raw = p.read_text(encoding="utf-8", errors="ignore")
-            except Exception:
-                continue
-            low = raw.lower()
-            name_low = p.stem.lower()
-            score = sum(3 for w in words if w in name_low) + sum(low.count(w) for w in words)
-            if score > 0:
-                snippet = re.sub(r"\s+", " ", raw).strip()[:450]
-                scored.append((score, p.stem, snippet))
-    except Exception:
-        return ""
+    sources = [
+        ("Vault", _vault_dir(), (".md",)),
+        ("Workbench", BASE / "workbench", (".py", ".md", ".txt", ".json")),
+    ]
+    for tag, root, exts in sources:
+        if not root.exists():
+            continue
+        try:
+            for p in root.rglob("*"):
+                if not p.is_file() or p.suffix.lower() not in exts:
+                    continue
+                rel_parts = p.relative_to(root).parts
+                if any(part.startswith(".") or part in ("__pycache__", "node_modules", ".venv") for part in rel_parts):
+                    continue
+                try:
+                    if p.stat().st_size > 131_072:
+                        continue
+                    raw = p.read_text(encoding="utf-8", errors="ignore")
+                except Exception:
+                    continue
+                low = raw.lower()
+                rel_str = str(p.relative_to(root))
+                name_low = rel_str.lower()
+                score = sum(4 for w in words if w in name_low) + sum(min(5, low.count(w)) for w in words)
+                if score > 0:
+                    snippet = re.sub(r"\s+", " ", raw).strip()[:420]
+                    scored.append((score, f"[{tag}] {rel_str}", snippet))
+        except Exception:
+            continue
     if not scored:
         return ""
     scored.sort(key=lambda x: x[0], reverse=True)
     parts = [f"- {name}: {snip}" for _, name, snip in scored[:max_hits]]
-    return "[Relevant Obsidian Vault notes:\n" + "\n".join(parts) + "\n]\n"
+    return "[Relevant Vault & Workbench context:\n" + "\n".join(parts) + "\n]\n"
 
 # Curated LLM & TTS catalog for UMBRA/Hermes-style hardware-matched recommendations.
 LLM_CATALOG = [
