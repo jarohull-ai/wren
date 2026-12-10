@@ -397,3 +397,17 @@ def test_autonomy_interval_local_vs_cloud(isolated_paths, monkeypatch: pytest.Mo
     updated = al._mark_verified_step(plan)
     assert "- [x] Fix test_episodic_consolidator.py imports" in updated
     assert "- [ ] Build bench_hybrid.py" in updated
+
+
+def test_terminal_agent_defaults_to_local_hermes(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("WREN_TERMINAL_AGENT", raising=False)
+    monkeypatch.delenv("WREN_HERMES_LOCAL", raising=False)
+    assert qb._terminal_agent_name() == "hermes"
+    assert qb._goose_uses_local_provider() is True
+
+    monkeypatch.setenv("WREN_HERMES_LOCAL", "0")
+    assert qb._goose_uses_local_provider() is False
+
+    monkeypatch.setenv("WREN_TERMINAL_AGENT", "goose")
+    monkeypatch.setattr(qb, "_goose_uses_local_provider", lambda: True)
+    assert qb._terminal_agent_name() == "goose"

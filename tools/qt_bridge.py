@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -890,7 +891,111 @@ def _resolve_goose_cwd(task_text: str) -> tuple[Path, str]:
     return BASE, task_text
 
 
+def _terminal_agent_name() -> str:
+    """Select the coding executor without changing Wren's deterministic gates."""
+    return os.environ.get("WREN_TERMINAL_AGENT", "hermes").strip().lower() or "hermes"
+
+
+def _handle_hermes_do(task_text: str) -> dict:
+    """Run Hermes in the isolated Wren worktree as the coding executor."""
+    sw = _read_switches()
+    if not sw.get("goose_hands", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Terminal agent hands are OFF — enable 'Goose hands (terminal agent)' in the Switches tab first.",
+            "model": "hermes",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    hermes_bin = shutil.which("hermes") or os.path.expanduser("~/.local/bin/hermes")
+    if not os.path.exists(hermes_bin):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Hermes CLI not found on PATH or at ~/.local/bin/hermes.",
+            "model": "hermes",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    t0 = time.monotonic()
+    (BASE / "workbench").mkdir(parents=True, exist_ok=True)
+    run_cwd, effective_task = _resolve_goose_cwd(task_text)
+    print(json.dumps({"ok": True, "cmd": "term_start", "task": task_text}, ensure_ascii=False), flush=True)
+    env = dict(os.environ)
+    venv_bin = BASE / ".venv" / "bin"
+    if venv_bin.is_dir():
+        env["PATH"] = f"{venv_bin}{os.pathsep}{env.get('PATH', '')}"
+        env["VIRTUAL_ENV"] = str(BASE / ".venv")
+    env["NO_COLOR"] = "1"
+    cwd_note = (
+        f"Your working directory is already `{run_cwd}`. Use only this directory and never cd to a parent. "
+        if run_cwd != BASE else ""
+    )
+    hermes_prompt = (
+        "Execute this engineering task now using terminal and file tools. Do not greet or explain a plan first. "
+        "Do not commit or push. Do not use sudo, pacman, /etc, or sudoers. "
+        "Use the project's .venv/bin/pytest when running tests. "
+        f"{cwd_note}Task: {effective_task}"
+    )
+    config_path = None
+    proc = None
+    collected = []
+    try:
+        local_model = os.environ.get("WREN_HERMES_LOCAL", "1").strip().lower() not in {"0", "false", "no", "off"}
+        if local_model:
+            model = os.environ.get("WREN_HERMES_MODEL", os.environ.get("WREN_OLLAMA_MODEL", "gemma4-wren:latest"))
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".yaml", delete=False) as cfg:
+                cfg.write(
+                    "model:\n"
+                    "  provider: custom\n"
+                    f"  default: {model}\n"
+                    "  base_url: http://127.0.0.1:11434/v1\n"
+                    "  api_key: ollama\n"
+                    "  api_mode: chat_completions\n"
+                    "terminal:\n"
+                    "  backend: local\n"
+                )
+                config_path = cfg.name
+            env["HERMES_CONFIG"] = config_path
+        proc = subprocess.Popen(
+            [hermes_bin, "-z", hermes_prompt, "--ignore-rules", "-t", "terminal"],
+            cwd=str(run_cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            env=env,
+        )
+        if proc.stdout is not None:
+            for line in proc.stdout:
+                clean = line.rstrip("\r\n")
+                collected.append(clean)
+                print(json.dumps({"ok": True, "cmd": "term_line", "line": clean}, ensure_ascii=False), flush=True)
+        proc.wait()
+    finally:
+        if config_path:
+            try:
+                Path(config_path).unlink(missing_ok=True)
+            except OSError:
+                pass
+    dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    exit_code = proc.returncode if proc is not None else 1
+    print(json.dumps({"ok": True, "cmd": "term_done", "exit_code": exit_code}, ensure_ascii=False), flush=True)
+    out = "\n".join(collected[-25:]) if len(collected) > 25 else "\n".join(collected)
+    return {
+        "ok": exit_code == 0,
+        "cmd": "chat",
+        "reply": f"[Hermes finished in {dt_ms / 1000.0:.1f}s]\n\n{out or '(no output)'}",
+        "model": "hermes",
+        "rule_only": False,
+        "latency_ms": dt_ms,
+    }
+
+
 def _handle_goose_do(task_text: str) -> dict:
+    if _terminal_agent_name() == "hermes":
+        return _handle_hermes_do(task_text)
     sw = _read_switches()
     if not sw.get("goose_hands", False):
         return {
@@ -2106,7 +2211,9 @@ def _handsfree_worker() -> None:
 
 
 def _goose_uses_local_provider() -> bool:
-    """Return True when Goose CLI is configured for a local provider (e.g. ollama)."""
+    """Return True when the selected terminal agent uses a local provider."""
+    if _terminal_agent_name() == "hermes":
+        return os.environ.get("WREN_HERMES_LOCAL", "1").strip().lower() not in {"0", "false", "no", "off"}
     cfg = Path.home() / ".config" / "goose" / "config.yaml"
     try:
         if cfg.is_file():
