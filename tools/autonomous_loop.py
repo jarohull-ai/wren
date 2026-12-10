@@ -129,6 +129,26 @@ def _line_count(path: Path) -> int:
         return 0
 
 
+def _workbench_repo_root(path: Path) -> Path | None:
+    """Return the enclosing workbench sub-repo, if the path belongs to one."""
+    try:
+        current = path.resolve()
+        current.relative_to(WORKBENCH_DIR.resolve())
+    except (OSError, ValueError):
+        return None
+    try:
+        current = path.resolve()
+    except OSError:
+        current = path
+    workbench_root = WORKBENCH_DIR.resolve()
+    for parent in (current, *current.parents):
+        if parent == workbench_root:
+            break
+        if (parent / ".git").exists():
+            return parent
+    return None
+
+
 def collect_workbench_ground_truth() -> tuple[str, list[Path]]:
     """Collect factual disk state of workbench/ (including sub-repo git status & line counts)."""
     WORKBENCH_DIR.mkdir(parents=True, exist_ok=True)
@@ -404,8 +424,13 @@ def verify_step_deterministic(
     # Validate every newly changed Python file, not only paths named by the
     # planner.  This catches syntax errors in collateral files (for example a
     # broken helper created during the same Goose run) before any [x] transition.
+    touched_repos = {
+        repo for repo in (_workbench_repo_root(p) for p in paths) if repo is not None
+    }
     for p in changed_files or []:
         if not p.is_file() or p.suffix != ".py":
+            continue
+        if touched_repos and _workbench_repo_root(p) not in touched_repos:
             continue
         if p in paths:
             continue

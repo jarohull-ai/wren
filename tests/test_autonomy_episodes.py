@@ -3,6 +3,19 @@ import json
 from tools import autonomous_loop as al
 
 
+def test_workbench_repo_root_scopes_gate_to_touched_subrepo(tmp_path, monkeypatch):
+    repo = tmp_path / "workbench" / "hermes-qa"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.setattr(al, "WORKBENCH_DIR", tmp_path / "workbench")
+    target = repo / "calculator.py"
+    target.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    unrelated = tmp_path / "workbench" / "other-lab" / "test_bad.py"
+    unrelated.parent.mkdir(parents=True)
+    unrelated.write_text("assert True\n", encoding="utf-8")
+    assert al._workbench_repo_root(target) == repo
+    assert al._workbench_repo_root(unrelated) is None
+
+
 def test_checked_step_without_artifact_is_refused():
     ok, msg = al.verify_step_deterministic(
         "- [ ] write the thing",
