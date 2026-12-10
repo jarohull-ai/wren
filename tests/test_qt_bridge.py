@@ -244,6 +244,31 @@ def test_deterministic_gate_catches_lies_and_stubs(tmp_path: Path, monkeypatch: 
     ok, msg = al.verify_step_deterministic(prev_p, new_p, "DO: Implement mod.py", "2 passed in 0.1s")
     assert ok is True and "PASS" in msg
 
+    # Production code must not hide behind a mock implementation.
+    mock_prod = wb / "ingestion_benchmark.py"
+    mock_prod.write_text(
+        "class MockMemoryIndexer:\n"
+        "    def ingest(self, document):\n"
+        "        return document\n" * 4,
+        encoding="utf-8",
+    )
+    ok, msg = al.verify_step_deterministic(
+        prev_p, new_p, "DO: Implement mod.py", "2 passed in 0.1s", changed_files=[mock_prod]
+    )
+    assert ok is False and "mock production class" in msg
+
+    fake_assert = wb / "test_real.py"
+    fake_assert.write_text(
+        "from tools import mod\n"
+        "def test_real():\n"
+        "    assert True\n" * 4,
+        encoding="utf-8",
+    )
+    ok, msg = al.verify_step_deterministic(
+        prev_p, new_p, "DO: Implement mod.py", "2 passed in 0.1s", changed_files=[fake_assert]
+    )
+    assert ok is False and "assert True" in msg
+
     # A changed collateral Python file must also be validated even when the
     # planner's action names only the primary implementation file.
     collateral = wb / "collateral.py"

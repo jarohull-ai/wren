@@ -247,6 +247,18 @@ def _check_python_substance(path: Path) -> tuple[bool, str]:
     if len(code_lines) < 10:
         return False, f"{path.relative_to(BASE)} has only {len(code_lines)} non-comment line(s) — looks like a stub"
 
+    is_test = path.name.startswith("test_") and path.suffix == ".py"
+    if not is_test:
+        mock_classes = [
+            node.name for node in ast.walk(tree)
+            if isinstance(node, ast.ClassDef) and node.name.lower().startswith("mock")
+        ]
+        if mock_classes:
+            return False, f"{path.relative_to(BASE)} defines mock production class(es): {', '.join(mock_classes)}"
+    elif any(isinstance(node, ast.Assert) and isinstance(node.test, ast.Constant) and node.test.value is True
+             for node in ast.walk(tree)):
+        return False, f"{path.relative_to(BASE)} contains assert True instead of a real assertion"
+
     # Reject files where every function body is solely pass / ... / docstring / literal `assert True`
     funcs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
     if funcs:
@@ -270,7 +282,7 @@ def _check_python_substance(path: Path) -> tuple[bool, str]:
             return False, f"{path.relative_to(BASE)} contains only trivial pass/assert True stub function(s)"
 
     # For tests/test_<mod>.py, reject mock-only theater when a real <mod>.py exists in the same repo
-    if path.name.startswith("test_") and path.suffix == ".py":
+    if is_test:
         mod_stem = path.stem[5:]
         repo_root = path.parent.parent if path.parent.name == "tests" else path.parent
         real_mod = (repo_root / "tools" / f"{mod_stem}.py").is_file() or (repo_root / f"{mod_stem}.py").is_file()
