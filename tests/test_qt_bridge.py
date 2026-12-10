@@ -408,6 +408,21 @@ def test_terminal_agent_defaults_to_local_hermes(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("WREN_HERMES_LOCAL", "0")
     assert qb._goose_uses_local_provider() is False
 
+
+def test_hermes_inherits_wren_model_unless_explicitly_overridden(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    isolated_paths["switches"].write_text(
+        json.dumps({"ollama_model": "gemma4-wren:latest"}), encoding="utf-8"
+    )
+    monkeypatch.delenv("WREN_OLLAMA_MODEL", raising=False)
+    monkeypatch.delenv("WREN_HERMES_MODEL", raising=False)
+    assert qb._hermes_model_name() == "gemma4-wren:latest"
+
+    monkeypatch.setenv("WREN_OLLAMA_MODEL", "api:openrouter:recursive/flint-v1.1:free")
+    assert qb._hermes_model_name() == "gemma4-wren:latest"
+
+    monkeypatch.setenv("WREN_HERMES_MODEL", "gemma4-wren:latest")
+    assert qb._hermes_model_name() == "gemma4-wren:latest"
+
     monkeypatch.setenv("WREN_TERMINAL_AGENT", "goose")
     monkeypatch.setattr(qb, "_goose_uses_local_provider", lambda: True)
     assert qb._terminal_agent_name() == "goose"

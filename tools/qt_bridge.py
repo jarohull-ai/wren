@@ -898,6 +898,30 @@ def _terminal_agent_name() -> str:
     return os.environ.get("WREN_TERMINAL_AGENT", "hermes").strip().lower() or "hermes"
 
 
+def _selected_ollama_model(default: str = DEFAULT_OLLAMA_MODEL) -> str:
+    """Return Wren's selected local model from the environment or switches."""
+    explicit = os.environ.get("WREN_OLLAMA_MODEL", "").strip()
+    if explicit:
+        return explicit
+    try:
+        saved = str(_read_switches().get("ollama_model") or "").strip()
+    except Exception:
+        saved = ""
+    return saved or default
+
+
+def _hermes_model_name() -> str:
+    """Use an explicit Hermes override only when intentionally requested."""
+    explicit = os.environ.get("WREN_HERMES_MODEL", "").strip()
+    if explicit:
+        return explicit
+    selected = _selected_ollama_model("gemma4-wren:latest")
+    # Hermes' local Ollama config accepts a local tag, not Wren's api: spec.
+    # Keep the terminal agent on the one local model instead of accidentally
+    # creating a second provider path when Wren is switched to the cloud.
+    return "gemma4-wren:latest" if selected.startswith("api:") else selected
+
+
 def _hermes_timeout_seconds() -> int:
     """Bound one agent attempt so a stalled model cannot block Wren forever."""
     try:
@@ -956,7 +980,7 @@ def _handle_hermes_do(task_text: str) -> dict:
     try:
         local_model = os.environ.get("WREN_HERMES_LOCAL", "1").strip().lower() not in {"0", "false", "no", "off"}
         if local_model:
-            model = os.environ.get("WREN_HERMES_MODEL", os.environ.get("WREN_OLLAMA_MODEL", "gemma4-wren:latest"))
+            model = _hermes_model_name()
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".yaml", delete=False) as cfg:
                 cfg.write(
                     "model:\n"
