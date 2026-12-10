@@ -1,0 +1,43 @@
+import json
+
+from tools import autonomous_loop as al
+
+
+def test_checked_step_without_artifact_is_refused():
+    ok, msg = al.verify_step_deterministic(
+        "- [ ] write the thing",
+        "- [x] write the thing",
+        "DO: write the thing",
+        "done",
+    )
+    assert not ok
+    assert "no verifiable artifact" in msg
+
+
+def test_unchecked_plan_without_artifact_still_passes():
+    ok, msg = al.verify_step_deterministic(
+        "- [ ] write the thing",
+        "- [ ] write the thing",
+        "DO: write the thing",
+        "done",
+    )
+    assert ok, msg
+
+
+def test_record_episode_appends_json_lines(tmp_path):
+    target = tmp_path / "episodes.jsonl"
+    al.record_episode(1, "DO: a", True, "Deterministic PASS", "ok", path=target)
+    al.record_episode(2, "DO: b", False, "REJECT — gate", "bad", path=target)
+    rows = [json.loads(line) for line in target.read_text(encoding="utf-8").splitlines()]
+    assert [r["step"] for r in rows] == [1, 2]
+    assert rows[0]["ok"] is True
+    assert rows[1]["ok"] is False
+    assert rows[1]["audit"] == "REJECT — gate"
+
+
+def test_record_episode_truncates_long_fields(tmp_path):
+    target = tmp_path / "episodes.jsonl"
+    al.record_episode(3, "x" * 1000, True, "", "y" * 1000, path=target)
+    row = json.loads(target.read_text(encoding="utf-8").splitlines()[0])
+    assert len(row["action"]) == 300
+    assert len(row["summary"]) == 300

@@ -420,6 +420,10 @@ def verify_step_deterministic(
 
     if verified_notes:
         return True, "Deterministic PASS (" + ", ".join(verified_notes[:4]) + ")"
+    if newly:
+        # A step marked [x] needs evidence on disk. Without a checkable
+        # artifact the check has nothing to verify, so refuse the [x].
+        return False, "Step marked [x] but no verifiable artifact on disk (no check, no [x])"
     return True, "Deterministic PASS (no errors detected)"
 
 
@@ -589,7 +593,46 @@ def _call_planner_llm(prompt: str) -> str:
     return ""
 
 
+EPISODES_PATH = BASE / "self" / "autonomy_episodes.jsonl"
+
+
+def record_episode(step_num: int, action: str, ok: bool, audit: str, summary: str,
+                   path: Path | None = None) -> None:
+    """Append one attempt to the episode log (JSON lines). Every try is kept,
+    including rejected ones, so later analysis has the failures too."""
+    target = path or EPISODES_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    row = {
+        "ts": round(time.time(), 1),
+        "step": step_num,
+        "action": (action or "")[:300],
+        "ok": bool(ok),
+        "audit": (audit or "")[:300],
+        "summary": (summary or "")[:300],
+    }
+    with target.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
 def run_one_cycle(
+    step_num: int,
+    vault_dir: Path,
+    run_do_fn,
+    run_learn_fn,
+    run_worker_fn=None,
+    log_fn: Callable[[str], None] | None = None,
+) -> dict:
+    res = _run_one_cycle_inner(step_num, vault_dir, run_do_fn, run_learn_fn,
+                               run_worker_fn, log_fn)
+    try:
+        record_episode(step_num, res.get("action", ""), res.get("ok", False),
+                       res.get("audit", ""), res.get("summary", ""))
+    except Exception:
+        pass  # logging must never break the loop
+    return res
+
+
+def _run_one_cycle_inner(
     step_num: int,
     vault_dir: Path,
     run_do_fn,
