@@ -374,6 +374,7 @@ def verify_step_deterministic(
          if re.match(r"^\s*[-*]\s*\[\s\]", ln)),
         "",
     )
+    newly = _newly_checked_items(prev_plan, new_plan)
     check_text = f"{first_unchecked}\n{action or ''}"
     paths = _extract_workbench_paths(check_text)
 
