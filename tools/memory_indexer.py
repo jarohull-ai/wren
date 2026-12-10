@@ -42,6 +42,13 @@ async def _maybe_await(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
 
+def _document_data_reason(document_data: Any) -> str | None:
+    """Return a parse/validation reason for malformed document_data, else None."""
+    if not isinstance(document_data, dict):
+        return "document_data must be a dict, got %s" % type(document_data).__name__
+    return None
+
+
 class MemoryIndexer:
     """Validate, queue, and asynchronously index documents into memory slots."""
 
@@ -80,6 +87,10 @@ class MemoryIndexer:
         metadata: DocumentMetadata,
     ) -> dict[str, Any]:
         del metadata
+        reason = _document_data_reason(document_data)
+        if reason is not None:
+            log.warning("Document %s document_data validation failed: %s", doc_id, reason)
+            return {"status": "validation_failed", "doc_id": doc_id, "reason": reason, "error": reason}
         try:
             best_id, best_score = max(similarity_scores.items(), key=lambda item: item[1], default=(None, -1.0))
             if best_id is None or best_score < self.similarity_threshold:
