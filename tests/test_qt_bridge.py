@@ -411,3 +411,10 @@ def test_terminal_agent_defaults_to_local_hermes(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("WREN_TERMINAL_AGENT", "goose")
     monkeypatch.setattr(qb, "_goose_uses_local_provider", lambda: True)
     assert qb._terminal_agent_name() == "goose"
+
+
+def test_hermes_timeout_is_bounded(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("WREN_HERMES_TIMEOUT", "5")
+    assert qb._hermes_timeout_seconds() == 30
+    monkeypatch.setenv("WREN_HERMES_TIMEOUT", "bad")
+    assert qb._hermes_timeout_seconds() == 180

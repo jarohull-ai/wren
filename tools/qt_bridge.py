@@ -7,6 +7,8 @@ and exchanges one JSON object per line over stdin/stdout.
 
 import json
 import os
+import select
+import signal
 import shutil
 import subprocess
 import sys
@@ -896,6 +898,14 @@ def _terminal_agent_name() -> str:
     return os.environ.get("WREN_TERMINAL_AGENT", "hermes").strip().lower() or "hermes"
 
 
+def _hermes_timeout_seconds() -> int:
+    """Bound one agent attempt so a stalled model cannot block Wren forever."""
+    try:
+        return max(30, int(os.environ.get("WREN_HERMES_TIMEOUT", "180")))
+    except ValueError:
+        return 180
+
+
 def _handle_hermes_do(task_text: str) -> dict:
     """Run Hermes in the isolated Wren worktree as the coding executor."""
     sw = _read_switches()
@@ -936,11 +946,13 @@ def _handle_hermes_do(task_text: str) -> dict:
         "Execute this engineering task now using terminal and file tools. Do not greet or explain a plan first. "
         "Do not commit or push. Do not use sudo, pacman, /etc, or sudoers. "
         "Use the project's .venv/bin/pytest when running tests. "
+        "If the requested API or behavior does not exist, stop and report the blocker instead of inventing a large architecture or looping. "
         f"{cwd_note}Task: {effective_task}"
     )
     config_path = None
     proc = None
     collected = []
+    timed_out = False
     try:
         local_model = os.environ.get("WREN_HERMES_LOCAL", "1").strip().lower() not in {"0", "false", "no", "off"}
         if local_model:
@@ -953,6 +965,8 @@ def _handle_hermes_do(task_text: str) -> dict:
                     "  base_url: http://127.0.0.1:11434/v1\n"
                     "  api_key: ollama\n"
                     "  api_mode: chat_completions\n"
+                    "agent:\n"
+                    f"  max_turns: {max(8, int(os.environ.get('WREN_HERMES_MAX_TURNS', '24')))}\n"
                     "terminal:\n"
                     "  backend: local\n"
                 )
@@ -966,13 +980,40 @@ def _handle_hermes_do(task_text: str) -> dict:
             text=True,
             bufsize=1,
             env=env,
+            start_new_session=True,
         )
+        deadline = time.monotonic() + _hermes_timeout_seconds()
+        while proc.poll() is None:
+            if time.monotonic() >= deadline:
+                timed_out = True
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    proc.wait()
+                break
+            if proc.stdout is None:
+                time.sleep(0.1)
+                continue
+            ready, _, _ = select.select([proc.stdout], [], [], 0.5)
+            if ready:
+                line = proc.stdout.readline()
+                if line:
+                    clean = line.rstrip("\r\n")
+                    collected.append(clean)
+                    print(json.dumps({"ok": True, "cmd": "term_line", "line": clean}, ensure_ascii=False), flush=True)
         if proc.stdout is not None:
             for line in proc.stdout:
                 clean = line.rstrip("\r\n")
                 collected.append(clean)
                 print(json.dumps({"ok": True, "cmd": "term_line", "line": clean}, ensure_ascii=False), flush=True)
-        proc.wait()
     finally:
         if config_path:
             try:
@@ -983,6 +1024,8 @@ def _handle_hermes_do(task_text: str) -> dict:
     exit_code = proc.returncode if proc is not None else 1
     print(json.dumps({"ok": True, "cmd": "term_done", "exit_code": exit_code}, ensure_ascii=False), flush=True)
     out = "\n".join(collected[-25:]) if len(collected) > 25 else "\n".join(collected)
+    if timed_out:
+        out = (out + "\n" if out else "") + f"Hermes timed out after {_hermes_timeout_seconds()}s; no result was accepted."
     return {
         "ok": exit_code == 0,
         "cmd": "chat",
