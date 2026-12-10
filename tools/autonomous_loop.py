@@ -421,11 +421,13 @@ def verify_step_deterministic(
 
     if verified_notes:
         return True, "Deterministic PASS (" + ", ".join(verified_notes[:4]) + ")"
+    # An executed action with no changed plan and no verifiable artifact is a
+    # no-op.  It must not be recorded as PASS: otherwise a silently failing
+    # executor can look like progress and anchor the next planner cycle on a
+    # false success.
     if newly:
-        # A step marked [x] needs evidence on disk. Without a checkable
-        # artifact the check has nothing to verify, so refuse the [x].
         return False, "Step marked [x] but no verifiable artifact on disk (no check, no [x])"
-    return True, "Deterministic PASS (no errors detected)"
+    return False, "REJECT — no verifiable artifact or plan change (no-op)"
 
 
 def _build_watchdog_excerpt(fp: Path, max_lines: int = 80, max_chars: int = 2400) -> str:

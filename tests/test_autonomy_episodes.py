@@ -14,14 +14,15 @@ def test_checked_step_without_artifact_is_refused():
     assert "no verifiable artifact" in msg
 
 
-def test_unchecked_plan_without_artifact_still_passes():
+def test_unchanged_plan_without_artifact_is_rejected_as_noop():
     ok, msg = al.verify_step_deterministic(
         "- [ ] write the thing",
         "- [ ] write the thing",
         "DO: write the thing",
         "done",
     )
-    assert ok, msg
+    assert not ok
+    assert "no-op" in msg
 
 
 def test_record_episode_appends_json_lines(tmp_path):
