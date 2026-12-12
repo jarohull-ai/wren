@@ -2104,7 +2104,16 @@ def _handle_chat(text: str) -> dict:
                                 "sprawdź siebie", "co u ciebie nie działa",
                                 "czego ci brakuje")):
         res = _handle_self_check(stripped)
-        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
+        _analysis = _call_llm_raw(
+            f"User asked: {text}\n\nSelf-check facts (live probes):\n{res.get('reply') or ''}\n\n"
+            "Answer in Polish in your own words: interpret this state — what works, what is weak or missing "
+            "(also vs mini-AGI if asked), grounded ONLY in these facts. Be concrete (3-5 short bullets). "
+            "Do not invent numbers or features not present above."
+        )
+        if _analysis:
+            res = {**res, "reply": _analysis}
+        _append_chat_history(stripped, res.get("reply") or "",
+                             "self-check + model czatu" if _analysis else res.get("model"))
         return res
     if sw_now.get("duplex_listening", False):
         _stop_speaking()
@@ -2270,16 +2279,25 @@ def _handle_chat(text: str) -> dict:
                 reply = _last_tool_out or reply
                 already_spoke = bool(_read_switches().get("voice", False))
                 break
-            if _tname in ("LEARN", "GUI", "SELFCHECK"):
+            if _tname in ("LEARN", "GUI"):
                 reply = _last_tool_out or reply
                 break
-            _next = _call_llm_raw(
-                f"User asked: {text}\n\nTool {_tname} result:\n{_last_tool_out}\n\n"
-                "You are an agent in the middle of the user's task. Look at the tool result: "
-                "if the task is NOT yet complete and one more tool step is genuinely needed, reply ONLY with ONE tag, "
-                "e.g. [[DO: <task>]], [[WEB: <query>]], [[SCREEN: <question>]], [[CAM: <question>]], [[WORKER: <subtask>]]. "
-                "Otherwise give the final answer now, concisely, in the user's language (Polish if Polish). Do not mention tags."
-            )
+            if _tname == "SELFCHECK":
+                _prompt = (
+                    f"User asked: {text}\n\nSelf-check facts (live probes):\n{_last_tool_out}\n\n"
+                    "Answer in Polish in your own words: interpret this state — what works, what is weak or missing "
+                    "(also vs mini-AGI if asked), grounded ONLY in these facts. Be concrete (3-5 short bullets). "
+                    "Do not invent numbers or features not present above."
+                )
+            else:
+                _prompt = (
+                    f"User asked: {text}\n\nTool {_tname} result:\n{_last_tool_out}\n\n"
+                    "You are an agent in the middle of the user's task. Look at the tool result: "
+                    "if the task is NOT yet complete and one more tool step is genuinely needed, reply ONLY with ONE tag, "
+                    "e.g. [[DO: <task>]], [[WEB: <query>]], [[SCREEN: <question>]], [[CAM: <question>]], [[WORKER: <subtask>]]. "
+                    "Otherwise give the final answer now, concisely, in the user's language (Polish if Polish). Do not mention tags."
+                )
+            _next = _call_llm_raw(_prompt)
             reply = _next or _last_tool_out or reply
         if _last_tool_out and not _re.sub(r"\[\[(?:DO|WEB|GUI|LEARN|WORKER|GH|DRIVE|MAIL|PLAN|CAM|SCREEN|SELFCHECK):.*?\]\]", "", reply, flags=_re.S).strip():
             reply = _last_tool_out
