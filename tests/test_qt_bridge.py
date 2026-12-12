@@ -528,6 +528,25 @@ def test_gibberish_with_pending_asks_clarification(isolated_paths, monkeypatch: 
     assert qb._load_pending_offer()  # clarification does not consume the offer
 
 
+def test_promotion_failed_test_asks_fix_permission(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    from tools import lessons_memory as lm
+    from tools import promotion_gate as pg
+    monkeypatch.setattr(pg, "STATE_PATH", isolated_paths["history"].parent / "promotion_state.json")
+    monkeypatch.setattr(lm, "STATE_PATH", isolated_paths["history"].parent / "lessons.json")
+    monkeypatch.setenv("WREN_VAULT_DIR", str(isolated_paths["history"].parent / "vault"))
+    monkeypatch.setattr(pg, "evaluate_candidate",
+                        lambda cid, base=pg.BASE, timeout=180, runner=None: {
+                            "ok": True, "candidate_id": cid, "passed": False,
+                            "returncode": 1, "duration_s": 0.1,
+                            "summary": "1 failed", "output_tail": "FAILED test_x"})
+    monkeypatch.setattr(qb, "_call_llm_raw",
+                        lambda prompt, system_prompt=None: "ANALIZA bramki: test padł.")
+    qb._handle_chat("/promote ask-test ingestion-benchmark")
+    resp = qb._handle_chat("tak, testuj ingestion-benchmark")
+    assert resp["reply"] == "ANALIZA bramki: test padł."
+    assert pg.load_state()["candidates"]["ingestion-benchmark"]["status"] == "awaiting_fix_permission"
+
+
 def test_hermes_timeout_is_bounded(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("WREN_HERMES_TIMEOUT", "5")
     assert qb._hermes_timeout_seconds() == 30

@@ -2219,6 +2219,9 @@ def _handle_promotion(arg: str = "") -> dict:
         if r.get("passed"):
             _pg.ask_promote(cid)
             reply += f"\nCzy pozwolisz mi awansować {cid} do głównego kodu? Jeśli tak, napisz: tak, awansuj {cid}"
+        else:
+            _pg.ask_fix(cid)
+            reply += f"\nCzy pozwolisz mi poprawić {cid} i ponowić test? Jeśli tak, napisz: tak, popraw {cid}"
         return _ret(reply)
     if cmd == "ask-promote":
         r = _pg.ask_promote(cid)
