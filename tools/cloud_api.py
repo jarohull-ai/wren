@@ -6,6 +6,8 @@ with 0600 permissions (gitignored), and routes chat calls for api:<provider>:<mo
 
 import json
 import os
+import re
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -138,7 +140,7 @@ def list_configured() -> list[dict]:
     return out
 
 
-def generate(spec: str, user_text: str, system_prompt: str = "", max_tokens: int = 1024, temperature: float = 0.7) -> dict:
+def _generate_once(spec: str, user_text: str, system_prompt: str = "", max_tokens: int = 1024, temperature: float = 0.7) -> dict:
     """Call cloud API for spec 'api:<provider>:<model>'."""
     parts = (spec or "").split(":", 2)
     if len(parts) != 3 or parts[0] != "api":
@@ -218,3 +220,23 @@ def generate(spec: str, user_text: str, system_prompt: str = "", max_tokens: int
         return {"ok": False, "error": f"{prov} API HTTP {e.code}: {detail}"}
     except Exception as exc:
         return {"ok": False, "error": f"{prov} API error: {exc}"}
+
+
+def generate(spec: str, user_text: str, system_prompt: str = "", max_tokens: int = 1024, temperature: float = 0.7) -> dict:
+    """generate() with one retry on provider rate limits (HTTP 429).
+
+    Free-tier Gemini allows only ~15 requests/min per model; Wren's
+    agent loop can burst past that. Wait the provider-suggested delay
+    (capped) and try once more instead of surfacing an error reply."""
+    result = _generate_once(spec, user_text, system_prompt=system_prompt,
+                            max_tokens=max_tokens, temperature=temperature)
+    if result.get("ok"):
+        return result
+    err = str(result.get("error") or "")
+    if "429" not in err and "rate limit" not in err.lower():
+        return result
+    m = re.search(r"retry in ([0-9]+(?:\.[0-9]+)?)s", err)
+    delay = float(m.group(1)) + 1.0 if m else 20.0
+    time.sleep(min(delay, 65.0))
+    return _generate_once(spec, user_text, system_prompt=system_prompt,
+                          max_tokens=max_tokens, temperature=temperature)
