@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tools import lessons_memory as lm
 from tools import promotion_gate as pg
 
 
@@ -22,6 +23,8 @@ def tmp_base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     (tmp_path / "tests" / "test_memory_indexer_async.py").write_text(
         "def test_ok():\n    assert True\n", encoding="utf-8")
     monkeypatch.setattr(pg, "STATE_PATH", tmp_path / "promotion_state.json")
+    monkeypatch.setattr(lm, "STATE_PATH", tmp_path / "lessons.json")
+    monkeypatch.setenv("WREN_VAULT_DIR", str(tmp_path / "vault"))
     return tmp_path
 
 

@@ -216,6 +216,12 @@ def approve_and_test(cid: str, base: Path = BASE, timeout: int = 180, runner=Non
     status = "tested_ok" if result["passed"] else "tested_failed"
     _set_status(load_state(), cid, status,
                 f"Test {'OK' if result['passed'] else 'FAIL'}: {result['summary']}")
+    try:
+        from tools import lessons_memory as _lm
+        _lm.record_from_outcome(f"promotion test {cid}", bool(result["passed"]), "",
+                                result.get("summary", ""), source="gate")
+    except Exception:
+        pass
     result["status"] = status
     return result
 
@@ -248,6 +254,12 @@ def approve_promote(cid: str, base: Path = BASE) -> dict:
             copied.append(f"{src_rel} (już we właściwym miejscu)")
     entry = _set_status(load_state(), cid, "promoted",
                         "Awans zatwierdzony przez użytkownika: " + "; ".join(copied))
+    try:
+        from tools import lessons_memory as _lm
+        _lm.record_from_outcome(f"promotion promoted {cid}", True, "",
+                                "; ".join(copied), source="gate")
+    except Exception:
+        pass
     return {"ok": True, "candidate": cand, "copied": copied, "status": entry["status"]}
 
 

@@ -434,7 +434,21 @@ def test_self_check_handler_reports_live_state(isolated_paths):
     assert res["reply"].startswith("Self-check")
     assert "Przełączniki ON:" in res["reply"]
     assert "Autonomia:" in res["reply"]
+    assert "Lekcje:" in res["reply"]
     assert "Vault (Obsidian):" in res["reply"]
+
+
+def test_chat_correction_phrase_records_lesson(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    from tools import lessons_memory as lm
+    root = isolated_paths["history"].parent
+    monkeypatch.setattr(lm, "STATE_PATH", root / "lessons.json")
+    monkeypatch.setenv("WREN_VAULT_DIR", str(root / "vault"))
+    resp = qb._handle_chat("zapamiętaj, że jestem Jaro")
+    assert resp["reply"].startswith("Zapamiętałam poprawkę:")
+    entries = lm.load_store()["lessons"]
+    assert entries and entries[-1]["kind"] == "user_correction"
+    assert entries[-1]["text"] == "jestem Jaro"
+    assert (root / "vault" / "Wren-Knowledge" / "lessons.md").is_file()
 
 
 def test_self_check_phrase_is_analyzed_by_model(isolated_paths, monkeypatch: pytest.MonkeyPatch):
@@ -455,8 +469,11 @@ def test_goose_refuses_bare_full_pytest(isolated_paths, monkeypatch: pytest.Monk
 
 
 def test_promotion_ask_then_approval_runs_test(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    from tools import lessons_memory as lm
     from tools import promotion_gate as pg
     monkeypatch.setattr(pg, "STATE_PATH", isolated_paths["history"].parent / "promotion_state.json")
+    monkeypatch.setattr(lm, "STATE_PATH", isolated_paths["history"].parent / "lessons.json")
+    monkeypatch.setenv("WREN_VAULT_DIR", str(isolated_paths["history"].parent / "vault"))
     monkeypatch.setattr(pg, "evaluate_candidate",
                         lambda cid, base=pg.BASE, timeout=180, runner=None: {
                             "ok": True, "candidate_id": cid, "passed": True,

@@ -2241,6 +2241,12 @@ def _handle_self_check(task_text: str = "") -> dict:
     except Exception:
         lines.append("- Testy (cache): brak danych")
     try:
+        from tools import lessons_memory as _lm
+        _lc = _lm.counts()
+        lines.append(f"- Lekcje: {sum(_lc.values())} wpisów (poprawek użytkownika: {_lc.get('user_correction', 0)}); notatka Vault: Wren-Knowledge/lessons.md")
+    except Exception:
+        lines.append("- Lekcje: ?")
+    try:
         from tools import promotion_gate as _pg
         _pend = _pg.pending_permissions()
         _cands = [c["id"] for c in _pg.discover() if c["status"] not in ("promoted", "missing")]
@@ -2281,6 +2287,21 @@ def _handle_chat(text: str) -> dict:
             res = {**res, "reply": _analysis}
         _append_chat_history(stripped, res.get("reply") or "",
                              "self-check + model czatu" if _analysis else res.get("model"))
+        return res
+    _corr = None
+    for _pfx in ("/correct", "/poprawka", "poprawka:", "zapamiętaj, że", "zapamiętaj że", "zapamietaj, ze"):
+        if _low.startswith(_pfx):
+            _corr = stripped[len(_pfx):].strip(" :")
+            break
+    if _corr:
+        try:
+            from tools import lessons_memory as _lm
+            _lm.record_user_correction(_corr)
+        except Exception:
+            pass
+        res = {"ok": True, "cmd": "chat", "reply": f"Zapamiętałam poprawkę: {_corr}",
+               "model": "lessons", "rule_only": True, "latency_ms": 0.0}
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     _promo = _promotion_approval(stripped)
     if _promo:
@@ -2386,7 +2407,13 @@ def _handle_chat(text: str) -> dict:
     orig_sys = _runner.SYSTEM_PROMPT
     already_spoke = False
     try:
-        extra = "\n".join(x for x in (ctx, rag, wmem) if x)
+        _lessons_ctx = ""
+        try:
+            from tools import lessons_memory as _lm
+            _lessons_ctx = _lm.summarize_for_planner(max_chars=600, kinds=("user_correction",))
+        except Exception:
+            pass
+        extra = "\n".join(x for x in (ctx, rag, wmem, _lessons_ctx) if x)
         if extra:
             _runner.SYSTEM_PROMPT = orig_sys + "\n" + extra
         res = gui_chat.chat_turn(text)
