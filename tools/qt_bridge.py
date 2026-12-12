@@ -719,24 +719,30 @@ def _read_chat_history(limit: int = 100) -> list[dict]:
         if CHAT_HISTORY_PATH.exists():
             data = json.loads(CHAT_HISTORY_PATH.read_text(encoding="utf-8"))
             if isinstance(data, list):
-                cleaned = [
-                    {"who": str(m.get("who", "")), "text": str(m.get("text", ""))}
-                    for m in data
-                    if isinstance(m, dict) and m.get("who") and m.get("text")
-                ]
+                cleaned = []
+                for m in data:
+                    if not (isinstance(m, dict) and m.get("who") and m.get("text")):
+                        continue
+                    entry = {"who": str(m.get("who", "")), "text": str(m.get("text", ""))}
+                    if m.get("model"):
+                        entry["model"] = str(m.get("model"))
+                    cleaned.append(entry)
                 return cleaned[-limit:]
     except Exception:
         pass
     return []
 
 
-def _append_chat_history(user_text: str, reply_text: str, limit: int = 100) -> None:
+def _append_chat_history(user_text: str, reply_text: str, model=None, limit: int = 100) -> None:
     try:
         hist = _read_chat_history(limit)
         if user_text:
             hist.append({"who": "You", "text": user_text})
         if reply_text:
-            hist.append({"who": "Wren", "text": reply_text})
+            entry = {"who": "Wren", "text": reply_text}
+            if model:
+                entry["model"] = str(model)
+            hist.append(entry)
         hist = hist[-limit:]
         CHAT_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
         CHAT_HISTORY_PATH.write_text(json.dumps(hist, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -930,6 +936,51 @@ def _hermes_timeout_seconds() -> int:
         return 180
 
 
+def _clean_agent_output(raw: str, task_text: str = "") -> str:
+    """Strip agent banners/tool-call chrome; keep the agent's actual text.
+
+    Full raw output stays available in the handler's ``raw_tail`` field, and
+    is returned inline when the user explicitly asks for details/logs.
+    """
+    low = (task_text or "").lower()
+    if any(w in low for w in ("szczegół", "szczegol", "pokaż log", "pokaz log",
+                              "surow", "raw output", "full log", "pełny log")):
+        return raw or ""
+    out_lines = []
+    for line in (raw or "").splitlines():
+        s = line.strip()
+        if not s:
+            if out_lines and out_lines[-1]:
+                out_lines.append("")
+            continue
+        if ("goose is ready" in s or "new session ·" in s
+                or s.startswith("__( O)>") or s.startswith("\\____)")
+                or set(s) == {"─"}):
+            continue
+        if s.startswith("▸") or s.startswith("command:"):
+            continue
+        if s.startswith("{") and '"output"' in s:
+            try:
+                val = json.loads(s).get("output")
+            except Exception:
+                val = None
+            if isinstance(val, str) and val.strip():
+                out_lines.extend(x.rstrip() for x in val.strip().splitlines())
+                continue
+        # Goose repeats the tool result glued onto the same line (no newline).
+        half = len(s) // 2
+        if len(s) > 4 and len(s) % 2 == 0 and s[:half] == s[half:]:
+            s = s[:half]
+        if out_lines and out_lines[-1] == s:
+            continue
+        out_lines.append(s)
+    while out_lines and not out_lines[0]:
+        out_lines.pop(0)
+    while out_lines and not out_lines[-1]:
+        out_lines.pop()
+    return "\n".join(out_lines)
+
+
 def _handle_hermes_do(task_text: str) -> dict:
     """Run Hermes in the isolated Wren worktree as the coding executor."""
     sw = _read_switches()
@@ -973,29 +1024,62 @@ def _handle_hermes_do(task_text: str) -> dict:
         "If the requested API or behavior does not exist, stop and report the blocker instead of inventing a large architecture or looping. "
         f"{cwd_note}Task: {effective_task}"
     )
-    config_path = None
+    hermes_home = None
     proc = None
     collected = []
     timed_out = False
     try:
         local_model = os.environ.get("WREN_HERMES_LOCAL", "1").strip().lower() not in {"0", "false", "no", "off"}
-        if local_model:
-            model = _hermes_model_name()
-            with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".yaml", delete=False) as cfg:
-                cfg.write(
-                    "model:\n"
-                    "  provider: custom\n"
-                    f"  default: {model}\n"
-                    "  base_url: http://127.0.0.1:11434/v1\n"
-                    "  api_key: ollama\n"
-                    "  api_mode: chat_completions\n"
-                    "agent:\n"
-                    f"  max_turns: {max(8, int(os.environ.get('WREN_HERMES_MAX_TURNS', '24')))}\n"
-                    "terminal:\n"
-                    "  backend: local\n"
-                )
-                config_path = cfg.name
-            env["HERMES_CONFIG"] = config_path
+        # Optional dedicated cloud model for the executor (the local 4.6B
+        # model is unreliable at tool-calling). Key comes from Wren's own
+        # self/api_keys.json (tools.cloud_api), never from the launcher.
+        cloud_provider = os.environ.get("WREN_HERMES_CLOUD_PROVIDER", "").strip().lower()
+        cloud_urls = {
+            "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
+            "groq": ("https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+            "openrouter": ("https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
+        }
+        use_cloud = False
+        if cloud_provider in cloud_urls:
+            try:
+                from tools import cloud_api as _cloud_api
+                _key = (_cloud_api._load_keys().get(cloud_provider) or "").strip()
+            except Exception:
+                _key = ""
+            if _key:
+                use_cloud = True
+                base_url, default_model = cloud_urls[cloud_provider]
+                model = os.environ.get("WREN_HERMES_MODEL", "").strip() or default_model
+                api_key = _key
+                extra = ""
+        if use_cloud or local_model:
+            if not use_cloud:
+                model = _hermes_model_name()
+                base_url = "http://127.0.0.1:11434/v1"
+                api_key = "ollama"
+                num_ctx = int(os.environ.get("WREN_OLLAMA_NUM_CTX", "65536"))
+                extra = f"  ollama_num_ctx: {num_ctx}\n  context_length: {num_ctx}\n"
+            # Hermes 0.19 ignores HERMES_CONFIG (no reader in hermes_cli);
+            # the config path is $HERMES_HOME/config.yaml. Give it a temp
+            # home so the chosen provider actually takes effect instead of
+            # the global ~/.hermes Nous config (dead token).
+            hermes_home = tempfile.mkdtemp(prefix="wren-hermes-home-")
+            Path(hermes_home, "config.yaml").write_text(
+                "model:\n"
+                "  provider: custom\n"
+                f"  default: {model}\n"
+                f"  base_url: {base_url}\n"
+                f"  api_key: {api_key}\n"
+                "  api_mode: chat_completions\n"
+                f"{extra}"
+                "agent:\n"
+                f"  max_turns: {max(8, int(os.environ.get('WREN_HERMES_MAX_TURNS', '24')))}\n"
+                "terminal:\n"
+                "  backend: local\n",
+                encoding="utf-8",
+            )
+            env["HERMES_HOME"] = hermes_home
+            env["HERMES_CONFIG"] = str(Path(hermes_home, "config.yaml"))
         proc = subprocess.Popen(
             [hermes_bin, "-z", hermes_prompt, "--ignore-rules", "-t", "terminal"],
             cwd=str(run_cwd),
@@ -1039,21 +1123,20 @@ def _handle_hermes_do(task_text: str) -> dict:
                 collected.append(clean)
                 print(json.dumps({"ok": True, "cmd": "term_line", "line": clean}, ensure_ascii=False), flush=True)
     finally:
-        if config_path:
-            try:
-                Path(config_path).unlink(missing_ok=True)
-            except OSError:
-                pass
+        if hermes_home:
+            shutil.rmtree(hermes_home, ignore_errors=True)
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
     exit_code = proc.returncode if proc is not None else 1
     print(json.dumps({"ok": True, "cmd": "term_done", "exit_code": exit_code}, ensure_ascii=False), flush=True)
-    out = "\n".join(collected[-25:]) if len(collected) > 25 else "\n".join(collected)
+    raw_out = "\n".join(collected[-25:]) if len(collected) > 25 else "\n".join(collected)
+    out = _clean_agent_output(raw_out, task_text) or raw_out
     if timed_out:
         out = (out + "\n" if out else "") + f"Hermes timed out after {_hermes_timeout_seconds()}s; no result was accepted."
     return {
         "ok": exit_code == 0,
         "cmd": "chat",
         "reply": f"[Hermes finished in {dt_ms / 1000.0:.1f}s]\n\n{out or '(no output)'}",
+        "raw_tail": raw_out,
         "model": "hermes",
         "rule_only": False,
         "latency_ms": dt_ms,
@@ -1134,12 +1217,14 @@ def _handle_goose_do(task_text: str) -> dict:
     proc.wait()
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
     print(json.dumps({"ok": True, "cmd": "term_done", "exit_code": proc.returncode}, ensure_ascii=False), flush=True)
-    out = "\n".join(collected[-25:]) if len(collected) > 25 else "\n".join(collected)
+    raw_out = "\n".join(collected[-25:]) if len(collected) > 25 else "\n".join(collected)
+    out = _clean_agent_output(raw_out, task_text) or raw_out
     reply = f"[Goose finished in {dt_ms / 1000.0:.1f}s]\n\n{out or '(no output)'}"
     return {
         "ok": True,
         "cmd": "chat",
         "reply": reply,
+        "raw_tail": raw_out,
         "model": "goose",
         "rule_only": False,
         "latency_ms": dt_ms,
@@ -1947,59 +2032,59 @@ def _handle_chat(text: str) -> dict:
         _stop_speaking()
     if stripped.lower().startswith("/cam ") or stripped.lower() == "/cam":
         res = _handle_camera_ask(stripped[4:].strip())
-        _append_chat_history(stripped, res.get("reply") or "")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if stripped.lower().startswith("/camera ") or stripped.lower() == "/camera":
         res = _handle_camera_ask(stripped[7:].strip())
-        _append_chat_history(stripped, res.get("reply") or "")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if stripped.lower().startswith("/see ") or stripped.lower() == "/see":
         res = _handle_camera_ask(stripped[4:].strip())
-        _append_chat_history(stripped, res.get("reply") or "")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if sw_now.get("camera", False) and _is_camera_intent(stripped):
         res = _handle_camera_ask(stripped)
-        _append_chat_history(stripped, res.get("reply") or "")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if sw_now.get("screen", False) and _is_screen_intent(stripped):
         res = _handle_screen_ask(stripped)
-        _append_chat_history(stripped, res.get("reply") or "")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if stripped.lower().startswith("/gh ") or stripped.lower() == "/gh":
         res = _handle_gh(stripped[3:].strip())
-        _append_chat_history(stripped, res.get("reply") or "")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if stripped.lower().startswith("/drive ") or stripped.lower() == "/drive":
         res = _handle_drive(stripped[6:].strip())
-        _append_chat_history(stripped, res.get("reply") or "")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if stripped.lower().startswith("/remind ") or stripped.lower() == "/remind":
         res = _handle_remind(stripped[7:].strip())
-        _append_chat_history(stripped, res.get("reply") or "")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if stripped.lower().startswith("/screen ") or stripped.lower() == "/screen":
         res = _handle_screen_ask(stripped[7:].strip())
-        _append_chat_history(stripped, res.get("reply") or "")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if stripped.lower().startswith("/mail ") or stripped.lower() == "/mail":
         res = _handle_mail(stripped[5:].strip())
-        _append_chat_history(stripped, res.get("reply") or "")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if stripped.lower().startswith("/worker ") or stripped.lower() == "/worker":
         res = _handle_worker(stripped[7:].strip())
-        _append_chat_history(stripped, res.get("reply") or "")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if stripped.lower().startswith("/learn ") or stripped.lower() == "/learn":
         res = _handle_learn(stripped[6:].strip())
-        _append_chat_history(stripped, res.get("reply") or "")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if stripped.lower().startswith("/web ") or stripped.lower() == "/web":
         res = _handle_web_read(stripped[4:].strip())
-        _append_chat_history(stripped, res.get("reply") or "")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if stripped.lower().startswith("/gui ") or stripped.lower() == "/gui":
         res = _handle_gui_control(stripped[4:].strip())
-        _append_chat_history(stripped, res.get("reply") or "")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if stripped.lower().startswith("/note "):
         body = stripped[6:].strip()
@@ -2014,7 +2099,7 @@ def _handle_chat(text: str) -> dict:
             return {"ok": True, "cmd": "chat", "reply": f"Saved note to Vault: `{p.name}`", "model": "vault", "rule_only": True, "latency_ms": 0.0}
     if stripped.lower().startswith("/do "):
         res = _handle_goose_do(stripped[4:].strip())
-        _append_chat_history(stripped, res.get("reply") or "")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     from gui import chat as gui_chat
     from tools import runner as _runner
@@ -2116,7 +2201,7 @@ def _handle_chat(text: str) -> dict:
     finally:
         _runner.SYSTEM_PROMPT = orig_sys
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
-    _append_chat_history(stripped, reply)
+    _append_chat_history(stripped, reply, res.get("model"))
     if reply and not already_spoke and _read_switches().get("voice", False):
         _speak_async(reply)
     return {
@@ -2317,6 +2402,9 @@ def _autonomous_worker() -> None:
                 continue
             if not auto_loop.should_continue(step, max_steps):
                 continue
+            _paused, _remain_s = auto_loop.autonomy_pause_remaining()
+            if _paused:
+                continue
             if _CHAT_BUSY or _MIC_BUSY:
                 continue
             step += 1
@@ -2331,6 +2419,9 @@ def _autonomous_worker() -> None:
             )
             badge = "✓" if res.get("ok") else "✗"
             wait_s, mode = _autonomy_sleep_seconds()
+            _consec = int(auto_loop.autonomy_health().get("consecutive_failures") or 0)
+            if _consec:
+                wait_s = min(wait_s * (2 ** min(_consec, 3)), 3600)
             _emit({"ok": True, "cmd": "term_line", "line": f"{badge} Step {step} ({res.get('action', '')[:90]}): {res.get('audit', '')[:160]} [next in {wait_s}s · {mode}]"})
             _emit({"ok": True, "cmd": "term_done", "rc": 0 if res.get("ok") else 1, "latency_ms": 0.0})
             for _ in range(wait_s):

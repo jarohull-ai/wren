@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import subprocess
 import time
@@ -84,6 +85,101 @@ def write_plan(content: str) -> None:
 
 def _norm_action(act: str) -> str:
     return re.sub(r"\s+", " ", (act or "").strip().lower())
+
+
+HEALTH_PATH = BASE / "self" / "autonomy_health.json"
+_ACTION_STOPWORDS = {
+    "with", "from", "that", "this", "into", "workbench", "tests", "test",
+    "file", "files", "create", "implement", "write", "run", "using", "for",
+}
+
+def _action_tokens(action: str) -> set:
+    return {w for w in re.findall(r"[a-z0-9_./-]{4,}", (action or "").lower())
+            if w not in _ACTION_STOPWORDS}
+
+def _jaccard(a: set, b: set) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+def _load_health() -> dict:
+    try:
+        data = json.loads(HEALTH_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+def _save_health(health: dict) -> None:
+    try:
+        HEALTH_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = HEALTH_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(health, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(HEALTH_PATH)
+    except Exception:
+        pass
+
+def autonomy_health() -> dict:
+    """Persisted circuit-breaker state (survives bridge restarts)."""
+    return _load_health()
+
+def autonomy_pause_remaining() -> tuple:
+    until = float(_load_health().get("paused_until") or 0)
+    remaining = until - time.time()
+    return (remaining > 0, int(remaining) if remaining > 0 else 0)
+
+def _similar_failures(health: dict, action: str) -> int:
+    toks = _action_tokens(action)
+    best = 0
+    for entry in health.get("failed", []) or []:
+        if _jaccard(set(entry.get("tokens", []) or []), toks) >= 0.65:
+            best = max(best, int(entry.get("failures") or 0))
+    return best
+
+def _skip_reason(action: str) -> str:
+    paused, remaining = autonomy_pause_remaining()
+    if paused:
+        return f"autonomy paused by circuit breaker ({remaining}s left)"
+    similar = _similar_failures(_load_health(), action)
+    if similar >= 2:
+        return f"duplicate of a task that already failed {similar}x"
+    return ""
+
+def record_cycle_outcome(action: str, ok: bool, audit: str = "") -> None:
+    """Circuit breaker: pause after repeated failures (incl. similar tasks)."""
+    if str(audit or "").startswith("SKIP"):
+        return
+    health = _load_health()
+    now = time.time()
+    health["updated_at"] = now
+    if ok:
+        health.update(consecutive_failures=0, pause_level=0, paused_until=0)
+        _save_health(health)
+        return
+    consecutive = int(health.get("consecutive_failures") or 0) + 1
+    health["consecutive_failures"] = consecutive
+    entries = health.get("failed", []) or []
+    toks = _action_tokens(action)
+    found = None
+    for entry in entries:
+        if _jaccard(set(entry.get("tokens", []) or []), toks) >= 0.65:
+            found = entry
+            break
+    if found is not None:
+        found["failures"] = int(found.get("failures") or 0) + 1
+        found["last_ts"] = now
+    else:
+        entries.append({"action": (action or "")[:200],
+                        "tokens": sorted(toks)[:40],
+                        "failures": 1, "last_ts": now})
+    health["failed"] = entries[-20:]
+    threshold = int(os.environ.get("WREN_AUTO_MAX_CONSECUTIVE_FAILURES", "3"))
+    if consecutive >= threshold or _similar_failures(health, action) >= 3:
+        level = int(health.get("pause_level") or 0)
+        backoff = min(600 * (2 ** level), 7200)
+        health["pause_level"] = level + 1
+        health["paused_until"] = now + backoff
+        health["consecutive_failures"] = 0
+    _save_health(health)
 
 
 def is_stub_shortcut(action: str) -> bool:
@@ -655,6 +751,8 @@ def run_one_cycle(
     try:
         record_episode(step_num, res.get("action", ""), res.get("ok", False),
                        res.get("audit", ""), res.get("summary", ""))
+        record_cycle_outcome(res.get("action", ""), bool(res.get("ok", False)),
+                             res.get("audit", ""))
     except Exception:
         pass  # logging must never break the loop
     return res
@@ -774,6 +872,14 @@ def _run_one_cycle_inner(
         _log(f"✗ Gate REJECT: {msg}")
         append_journal(vault_dir, step_num, action, msg, audit=f"REJECT ({msg})")
         return {"ok": False, "action": action, "summary": msg, "audit": f"REJECT ({msg})"}
+
+    skip_reason = _skip_reason(action)
+    if skip_reason:
+        _log(f"✗ Autonomy brake: {skip_reason}")
+        append_journal(vault_dir, step_num, action, f"SKIPPED: {skip_reason}",
+                       audit="SKIP (autonomy brake)")
+        return {"ok": False, "action": action, "summary": skip_reason,
+                "audit": "SKIP (autonomy brake)"}
 
     up = action.upper()
     is_do = False

@@ -221,6 +221,24 @@ def enough_disk(path, needed_bytes, margin_bytes=DISK_MARGIN_BYTES):
     return free >= needed_bytes + margin_bytes
 
 
+def _cpu_lacks_avx512() -> bool:
+    """Mirror of tools/runner.py: True on Linux CPUs without AVX-512,
+    where the optimized llama-server SIGILLs and the generic build
+    must be preferred. Env override WREN_CPU_LACKS_AVX512=0/1."""
+    override = os.environ.get("WREN_CPU_LACKS_AVX512", "").strip().lower()
+    if override in ("1", "true", "yes"):
+        return True
+    if override in ("0", "false", "no"):
+        return False
+    try:
+        if os.name != "nt" and sys.platform.startswith("linux"):
+            flags = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace")
+            return "avx512f" not in flags
+    except Exception:
+        pass
+    return False
+
+
 def runner_candidates(base, is_windows=None):
     """Where Wren's own lookup looks, in order — env var, bin/,
     then PATH. Mirrors tools/runner.py find_server: on Windows
@@ -240,6 +258,9 @@ def runner_candidates(base, is_windows=None):
     if is_windows:
         names = ("llama-server.exe", "llama.exe",
                  "llama-server", "llama")
+    elif _cpu_lacks_avx512():
+        names = ("llama-server-generic", "llama-server", "llama-server.exe",
+                 "llama", "llama.exe")
     else:
         names = ("llama-server", "llama-server.exe",
                  "llama", "llama.exe")

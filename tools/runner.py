@@ -614,6 +614,34 @@ def generic_server_runs():
         return False
 
 
+_CPU_LACKS_AVX512 = None
+
+
+def _cpu_lacks_avx512() -> bool:
+    """True on Linux x86_64 CPUs without AVX-512 (e.g. Ryzen 7 3750H):
+    the optimized bin/llama-server SIGILLs in ggml_cpu_init there, so
+    the generic build must be preferred up front instead of crashing
+    and falling back. Env override (tests, unusual machines):
+    WREN_CPU_LACKS_AVX512=0/1. Never raises."""
+    global _CPU_LACKS_AVX512
+    override = os.environ.get("WREN_CPU_LACKS_AVX512", "").strip().lower()
+    if override in ("1", "true", "yes"):
+        return True
+    if override in ("0", "false", "no"):
+        return False
+    if _CPU_LACKS_AVX512 is not None:
+        return _CPU_LACKS_AVX512
+    result = False
+    try:
+        if os.name != "nt" and sys.platform.startswith("linux"):
+            flags = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace")
+            result = "avx512f" not in flags
+    except Exception:
+        result = False
+    _CPU_LACKS_AVX512 = result
+    return result
+
+
 def find_server(kind="cpu", backend=None, variant=None):
     """Find a llama.cpp server binary, in order: env var, workspace
     bin/, PATH. Returns {"path": ..., "mode": "server"|"serve",
@@ -653,6 +681,8 @@ def find_server(kind="cpu", backend=None, variant=None):
         candidates.append(str(bin_dir / "llama-server"))
         candidates.append(str(bin_dir / "llama"))
     else:
+        if _cpu_lacks_avx512():
+            candidates.append(str(bin_dir / "llama-server-generic"))
         candidates.append(str(bin_dir / "llama-server"))
         candidates.append(str(bin_dir / "llama-server.exe"))
         candidates.append(str(bin_dir / "llama"))

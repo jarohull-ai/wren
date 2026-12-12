@@ -228,6 +228,15 @@ def test_runner_candidates_linux_bare_first(tmp_path):
     assert bare < exe
 
 
+def test_runner_candidates_generic_first_without_avx512(tmp_path, monkeypatch):
+    # AVX2-only CPUs SIGILL on the optimized build: generic first.
+    monkeypatch.setattr(automod, "_cpu_lacks_avx512", lambda: True)
+    cands = automod.runner_candidates(tmp_path, is_windows=False)
+    generic = cands.index(str(tmp_path / "bin" / "llama-server-generic"))
+    bare = cands.index(str(tmp_path / "bin" / "llama-server"))
+    assert generic < bare
+
+
 def test_find_runner_windows_skips_linux_elf(tmp_path, monkeypatch):
     # V40.1: on Windows the Linux ELF in bin/ is not a runner
     # (os.access(X_OK) says yes for any existing file on

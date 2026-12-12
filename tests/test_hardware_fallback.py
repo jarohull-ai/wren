@@ -86,11 +86,29 @@ def test_find_generic_server_found(tmp_path, monkeypatch):
     # find_server builds a fresh record each call: equal, not
     # the same object.
     assert runner.find_server(variant="generic") == found
-    # The default lookup still finds the fast one, unchanged.
+    # The default lookup still finds the fast one when the CPU has
+    # AVX-512 (unchanged behavior on capable machines).
+    monkeypatch.setattr(runner, "_cpu_lacks_avx512", lambda: False)
     fast = bin_dir / "llama-server"
     fast.write_bytes(b"fake")
     fast.chmod(0o755)
     assert runner.find_server()["path"] == str(fast)
+
+
+def test_find_server_prefers_generic_without_avx512(tmp_path, monkeypatch):
+    # On AVX2-only CPUs the optimized build SIGILLs in ggml_cpu_init,
+    # so the default lookup must prefer the generic build up front.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    generic = bin_dir / "llama-server-generic"
+    generic.write_bytes(b"fake")
+    generic.chmod(0o755)
+    fast = bin_dir / "llama-server"
+    fast.write_bytes(b"fake")
+    fast.chmod(0o755)
+    monkeypatch.setattr(runner, "BASE", tmp_path)
+    monkeypatch.setattr(runner, "_cpu_lacks_avx512", lambda: True)
+    assert runner.find_server()["path"] == str(generic)
 
 
 def test_generic_server_runs_needs_a_version(tmp_path, monkeypatch):
