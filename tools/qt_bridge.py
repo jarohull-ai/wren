@@ -834,7 +834,7 @@ def _heartbeat_context_line() -> str:
                 )
             if sw.get("goose_hands", False):
                 cap_hints.append(
-                    "Terminal/Code Agent (Goose) is available via [[DO: <task>]]: use it ONLY when the user explicitly asks to create/edit files, write code in workbench/, or run a shell command. "
+                    "Terminal/Code Agent (Goose) is available via [[DO: <task>]]: use it ONLY when the user explicitly asks to create/edit files, write code in workbench/, run a shell command, or check/inspect/report on system state, files, processes, or tools (e.g. 'sprawdź stan systemu', 'zrób raport') — then reply ONLY with [[DO: <clear task>]]. "
                     "NEVER use [[DO:...]] for normal conversation or if the user says not to run Goose."
                 )
             if sw.get("browser_web", False):
@@ -2146,57 +2146,62 @@ def _handle_chat(text: str) -> dict:
             except Exception:
                 pass
             reply = _re.sub(r"\[\[PLAN:\s*.+?\]\]", "", reply, flags=_re.S).strip()
-        m_web = _re.search(r"\[\[WEB:\s*(.+?)\]\]", reply, _re.S)
-        m_gui = _re.search(r"\[\[GUI:\s*(.+?)\]\]", reply, _re.S)
-        m_learn = _re.search(r"\[\[LEARN:\s*(.+?)\]\]", reply, _re.S)
-        m_do = _re.search(r"\[\[DO:\s*(.+?)\]\]", reply, _re.S)
-        m_worker = _re.search(r"\[\[WORKER:\s*(.+?)\]\]", reply, _re.S)
-        m_gh = _re.search(r"\[\[GH:\s*(.+?)\]\]", reply, _re.S)
-        m_drive = _re.search(r"\[\[DRIVE:\s*(.+?)\]\]", reply, _re.S)
-        m_mail = _re.search(r"\[\[MAIL:\s*(.+?)\]\]", reply, _re.S)
-        m_cam = _re.search(r"\[\[CAM:\s*(.+?)\]\]", reply, _re.S)
-        m_screen = _re.search(r"\[\[SCREEN:\s*(.+?)\]\]", reply, _re.S)
-        if m_cam and _read_switches().get("camera", False):
-            cam_res = _handle_camera_ask(m_cam.group(1).strip())
-            reply = cam_res.get("reply") or reply
-            already_spoke = bool(_read_switches().get("voice", False) or _read_switches().get("look_and_talk", False))
-        elif m_screen and _read_switches().get("screen", False):
-            scr_res = _handle_screen_ask(m_screen.group(1).strip())
-            reply = scr_res.get("reply") or reply
-            already_spoke = bool(_read_switches().get("voice", False))
-        elif m_gh and _read_switches().get("github_access", False):
-            gh_res = _handle_gh(m_gh.group(1).strip())
-            reply = _call_llm_raw(f"User asked: {text}\n\nGitHub result:\n{gh_res.get('reply', '')}\n\nAnswer concisely in user's language.") or gh_res.get("reply") or ""
-        elif m_drive and _read_switches().get("gdrive_access", False):
-            dr_res = _handle_drive(m_drive.group(1).strip())
-            reply = _call_llm_raw(f"User asked: {text}\n\nGoogle Drive result:\n{dr_res.get('reply', '')}\n\nAnswer concisely in user's language.") or dr_res.get("reply") or ""
-        elif m_mail and (_read_switches().get("email_read_jaro", False) or _read_switches().get("email_read_wren", False)):
-            mail_arg = m_mail.group(1).strip()
-            if not mail_arg.lower().startswith("send"):
-                ml_res = _handle_mail(mail_arg)
-                reply = _call_llm_raw(f"User asked: {text}\n\nEmail inbox result:\n{ml_res.get('reply', '')}\n\nAnswer concisely in user's language.") or ml_res.get("reply") or ""
-        elif m_worker and _read_switches().get("subagent_worker", False):
-            w_res = _handle_worker(m_worker.group(1).strip())
-            if w_res.get("escalate"):
-                followup = f"User asked: {text}\n\nLocal Worker failed verification ({w_res.get('reply', '')[:400]}). Answer the user directly in their language."
-            else:
-                followup = f"User asked: {text}\n\nVerified local Worker output:\n{w_res.get('reply', '')}\n\nPresent the final answer concisely in the user's language."
-            reply = _call_llm_raw(followup) or w_res.get("reply") or ""
-        elif m_do and _read_switches().get("goose_hands", False):
-            do_res = _handle_goose_do(m_do.group(1).strip())
-            reply = _call_llm_raw(
-                f"User asked: {text}\n\nTerminal agent (Goose) execution output:\n{(do_res.get('reply') or '')[:2200]}\n\n"
-                "Summarize what was done and the result concisely in the user's language."
-            ) or do_res.get("reply") or ""
-        elif m_learn and _read_switches().get("browser_web", False):
-            learn_res = _handle_learn(m_learn.group(1).strip())
-            reply = learn_res.get("reply") or reply
-        elif m_web and _read_switches().get("browser_web", False):
-            web_res = _handle_web_read(m_web.group(1).strip())
-            reply = _call_llm_raw(f"User asked: {text}\n\nLive web result:\n{web_res.get('reply', '')}\n\nAnswer the user concisely in their language using this live web data.") or web_res.get("reply") or ""
-        elif m_gui and _read_switches().get("app_control", False):
-            gui_res = _handle_gui_control(m_gui.group(1).strip())
-            reply = gui_res.get("reply") or reply
+        _tag_tools = (
+            ("CAM", _re.compile(r"\[\[CAM:\s*(.+?)\]\]", _re.S), "camera", _handle_camera_ask),
+            ("SCREEN", _re.compile(r"\[\[SCREEN:\s*(.+?)\]\]", _re.S), "screen", _handle_screen_ask),
+            ("GH", _re.compile(r"\[\[GH:\s*(.+?)\]\]", _re.S), "github_access", _handle_gh),
+            ("DRIVE", _re.compile(r"\[\[DRIVE:\s*(.+?)\]\]", _re.S), "gdrive_access", _handle_drive),
+            ("MAIL", _re.compile(r"\[\[MAIL:\s*(.+?)\]\]", _re.S), None, _handle_mail),
+            ("WORKER", _re.compile(r"\[\[WORKER:\s*(.+?)\]\]", _re.S), "subagent_worker", _handle_worker),
+            ("DO", _re.compile(r"\[\[DO:\s*(.+?)\]\]", _re.S), "goose_hands", _handle_goose_do),
+            ("LEARN", _re.compile(r"\[\[LEARN:\s*(.+?)\]\]", _re.S), "browser_web", _handle_learn),
+            ("WEB", _re.compile(r"\[\[WEB:\s*(.+?)\]\]", _re.S), "browser_web", _handle_web_read),
+            ("GUI", _re.compile(r"\[\[GUI:\s*(.+?)\]\]", _re.S), "app_control", _handle_gui_control),
+        )
+        _max_agent_steps = max(1, int(os.environ.get("WREN_AGENT_MAX_STEPS", "4")))
+        _last_tool_out = ""
+        for _step in range(_max_agent_steps):
+            _found = None
+            _sw_now = _read_switches()
+            for _tname, _pat, _switch, _handler in _tag_tools:
+                _m = _pat.search(reply)
+                if not _m:
+                    continue
+                if _tname == "MAIL":
+                    _enabled = bool(_sw_now.get("email_read_jaro", False) or _sw_now.get("email_read_wren", False))
+                else:
+                    _enabled = bool(_sw_now.get(_switch, False))
+                if _enabled:
+                    _found = (_tname, _m.group(1).strip(), _handler)
+                    break
+            if _found is None:
+                break
+            _tname, _targ, _handler = _found
+            if _tname == "MAIL" and _targ.lower().startswith("send"):
+                break
+            _tool_res = _handler(_targ)
+            _last_tool_out = (_tool_res.get("reply") or "")[:2200]
+            if _tname == "CAM":
+                reply = _last_tool_out or reply
+                already_spoke = bool(_read_switches().get("voice", False) or _read_switches().get("look_and_talk", False))
+                break
+            if _tname == "SCREEN":
+                reply = _last_tool_out or reply
+                already_spoke = bool(_read_switches().get("voice", False))
+                break
+            if _tname in ("LEARN", "GUI"):
+                reply = _last_tool_out or reply
+                break
+            _next = _call_llm_raw(
+                f"User asked: {text}\n\nTool {_tname} result:\n{_last_tool_out}\n\n"
+                "You are an agent in the middle of the user's task. Look at the tool result: "
+                "if the task is NOT yet complete and one more tool step is genuinely needed, reply ONLY with ONE tag, "
+                "e.g. [[DO: <task>]], [[WEB: <query>]], [[SCREEN: <question>]], [[CAM: <question>]], [[WORKER: <subtask>]]. "
+                "Otherwise give the final answer now, concisely, in the user's language (Polish if Polish). Do not mention tags."
+            )
+            reply = _next or _last_tool_out or reply
+        if _last_tool_out and not _re.sub(r"\[\[(?:DO|WEB|GUI|LEARN|WORKER|GH|DRIVE|MAIL|PLAN|CAM|SCREEN):.*?\]\]", "", reply, flags=_re.S).strip():
+            reply = _last_tool_out
         reply = _re.sub(r"\[\[(?:DO|WEB|GUI|LEARN|WORKER|GH|DRIVE|MAIL|PLAN|CAM|SCREEN):.*?\]\]", "", reply, flags=_re.S).strip()
     finally:
         _runner.SYSTEM_PROMPT = orig_sys
