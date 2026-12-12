@@ -1269,7 +1269,8 @@ def _handle_goose_do(task_text: str) -> dict:
         "NEVER greet, introduce yourself, or list your skills — IMMEDIATELY invoke developer write/edit/shell tools to complete the user's task. "
         "Always use non-interactive CLI tools (never htop/top/less), NEVER run sudo/pacman or touch /etc/ or sudoers, prefer LC_ALL=C and python3/awk over bc. "
         f"{cwd_note}"
-        "Python & pytest are already on PATH via .venv; avoid cat-ing entire large files (>200 lines) — use grep, head/tail, or targeted ranges."
+        "Python & pytest are already on PATH via .venv; avoid cat-ing entire large files (>200 lines) — use grep, head/tail, or targeted ranges. "
+        "NEVER run bare `pytest` or `pytest -v` without a specific test file/directory path — always target specific test files (full-suite runs take many minutes and open real browser windows)."
     )
     goose_text = "Execute this engineering task right now using your developer tools (do not greet): " + effective_task
     proc = subprocess.Popen(
