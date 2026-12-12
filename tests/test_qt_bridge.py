@@ -486,7 +486,8 @@ def test_promotion_ask_then_approval_runs_test(isolated_paths, monkeypatch: pyte
     assert pg.pending_permissions()
     r2 = qb._handle_chat("tak, testuj ingestion-benchmark")
     assert r2["reply"] == "ANALIZA bramki: test OK."
-    assert pg.load_state()["candidates"]["ingestion-benchmark"]["status"] == "tested_ok"
+    # After a passing test the gate immediately asks for promotion consent.
+    assert pg.load_state()["candidates"]["ingestion-benchmark"]["status"] == "awaiting_promotion_permission"
 
 
 def test_hermes_timeout_is_bounded(monkeypatch: pytest.MonkeyPatch):

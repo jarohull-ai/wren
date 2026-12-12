@@ -2145,7 +2145,11 @@ def _handle_promotion(arg: str = "") -> dict:
         r = _pg.approve_and_test(cid)
         if not r.get("ok"):
             return _ret(f"Bramka awansu: {r.get('error')}")
-        return _ret(_pg.render_eval(cid, r))
+        reply = _pg.render_eval(cid, r)
+        if r.get("passed"):
+            _pg.ask_promote(cid)
+            reply += f"\nCzy pozwolisz mi awansować {cid} do głównego kodu? Jeśli tak, napisz: tak, awansuj {cid}"
+        return _ret(reply)
     if cmd == "ask-promote":
         r = _pg.ask_promote(cid)
         if not r.get("ok"):
@@ -2180,6 +2184,12 @@ def _handle_promotion(arg: str = "") -> dict:
         reply = _pg.render_eval(cid, r)
         if r.get("fix_note"):
             reply += f"\nPoprawka agenta: {r['fix_note']}"
+        if r.get("passed"):
+            _pg.ask_promote(cid)
+            reply += f"\nCzy pozwolisz mi awansować {cid} do głównego kodu? Jeśli tak, napisz: tak, awansuj {cid}"
+        else:
+            _pg.ask_fix(cid)
+            reply += f"\nCzy pozwolisz mi poprawić {cid} i ponowić test? Jeśli tak, napisz: tak, popraw {cid}"
         return _ret(reply)
     return _ret("Nie rozumiem polecenia bramki. Dostępne: /promote (lista), "
                 "/promote ask-test <id>, /promote test <id> (po zgodzie), "

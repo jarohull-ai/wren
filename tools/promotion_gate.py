@@ -32,6 +32,15 @@ CANDIDATES = [
         "keywords": ["benchmark", "ingestion", "ingescji", "memoryindexer", "async"],
     },
     {
+        "id": "memory-indexer-core",
+        "name": "MemoryIndexer (implementacja + testy jednostkowe)",
+        "paths": ["tools/memory_indexer.py", "tests/test_memory_indexer.py"],
+        "tests": ["tests/test_memory_indexer.py"],
+        "promote_map": [("tools/memory_indexer.py", "tools/memory_indexer.py"),
+                        ("tests/test_memory_indexer.py", "tests/test_memory_indexer.py")],
+        "keywords": ["memory-indexer-core", "memory indexer", "memoryindexer", "indexer"],
+    },
+    {
         "id": "data-pipeline-tests",
         "name": "Testy integracyjne potoku danych",
         "paths": ["tests/test_data_pipeline_integration.py"],

@@ -38,6 +38,10 @@ class FakeRunner:
         return self.results.pop(0)
 
 
+def test_memory_indexer_core_candidate_registered():
+    assert "memory-indexer-core" in [c["id"] for c in pg.CANDIDATES]
+
+
 def test_gate_requires_permission_before_test(tmp_base):
     r = pg.approve_and_test("ingestion-benchmark", base=tmp_base, runner=FakeRunner([(0, "1 passed")]))
     assert r["ok"] is False  # no permission asked yet
