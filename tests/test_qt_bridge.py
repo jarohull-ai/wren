@@ -519,6 +519,15 @@ def test_working_memory_keeps_wren_reply_tail(isolated_paths, monkeypatch: pytes
     assert "KOŃCOWE PYTANIE 5?" in ctx
 
 
+def test_gibberish_with_pending_asks_clarification(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(qb, "PENDING_OFFER_PATH", isolated_paths["history"].parent / "pending_offer.json")
+    qb._save_pending_offer("Czy chcesz, żebym utworzył plik memory.json?", "rozwiń mechanizm")
+    resp = qb._handle_chat("uffi")
+    assert "Nie usłyszałam pewnie" in resp["reply"]
+    assert "memory.json" in resp["reply"]
+    assert qb._load_pending_offer()  # clarification does not consume the offer
+
+
 def test_hermes_timeout_is_bounded(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("WREN_HERMES_TIMEOUT", "5")
     assert qb._hermes_timeout_seconds() == 30

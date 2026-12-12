@@ -804,6 +804,19 @@ def _is_short_affirmation(text: str) -> bool:
         "twórz", "tworz", "dawaj", "śmiało", "smialo"))
 
 
+def _is_gibberish_short(text: str) -> bool:
+    """Likely garbled dictation: a single short alpha token that is not
+    a known affirmation/command word. Only consulted when a pending
+    offer exists, so a clarification can reference it."""
+    t = (text or "").strip()
+    if not t or len(t.split()) > 1 or len(t) > 8 or not t.isalpha():
+        return False
+    if _is_short_affirmation(t):
+        return False
+    return t.lower().strip(".,!?") not in {
+        "nie", "stop", "dalej", "czekaj", "halo", "hej", "cześć", "witaj"}
+
+
 def _handle_clear_chat() -> dict:
     try:
         CHAT_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -1687,10 +1700,10 @@ def _working_memory_context() -> str:
             parts.append(f"[Active Plan (self/active_plan.md):\n{plan[:750]}\n]")
     except Exception:
         pass
-    hist = _read_chat_history(limit=8)
+    hist = _read_chat_history(limit=12)
     if hist:
         lines = []
-        for m in hist[-8:]:
+        for m in hist[-12:]:
             _t = m["text"]
             # Her replies often put the actual question at the END;
             # keep the tail for Wren, head for the user.
@@ -2462,6 +2475,15 @@ def _handle_chat(text: str) -> dict:
             return {"ok": True, "cmd": "chat", "reply": f"Saved note to Vault: `{p.name}`", "model": "vault", "rule_only": True, "latency_ms": 0.0}
     if stripped.lower().startswith("/do "):
         res = _handle_goose_do(stripped[4:].strip())
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
+        return res
+    _pending_now = _load_pending_offer()
+    if _pending_now and _is_gibberish_short(stripped):
+        res = {"ok": True, "cmd": "chat",
+               "reply": (f"Nie usłyszałam pewnie tego, co powiedziałeś (\"{stripped}\").\n"
+                         f"Chodziło Ci o moją ostatnią propozycję: {_pending_now.get('question', '')[-300:]}\n"
+                         "Powtórz proszę krótko — na przykład „tak, zrób”."),
+               "model": "pending-gate", "rule_only": True, "latency_ms": 0.0}
         _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     from gui import chat as gui_chat
