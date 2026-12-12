@@ -2247,6 +2247,11 @@ def _handle_promotion(arg: str = "") -> dict:
             res = _handle_goose_do(
                 f"Napraw kandydata bramki awansu '{_cid}' ({c2['name'] if c2 else ''}). "
                 f"Pliki i testy: {', '.join(c2['tests'] if c2 else [])}. "
+                "WAŻNE: używaj PRAWDZIWEJ implementacji z tools/memory_indexer.py "
+                "(MemoryIndexer(slots_manager), async index_document(...), worker()) — "
+                "NIE twórz lokalnych klas-mocków o nazwie MemoryIndexer i nie zostawiaj atrap udających implementację. "
+                "Popraw przede wszystkim PLIK TESTOWY (importy z tools.memory_indexer, prawdziwe wywołania API, "
+                "atrapa tylko dla managera slotów) oraz benchmark tak, aby używał prawdziwej klasy. "
                 f"Uruchom tylko te testy poleceniem: .venv/bin/python -m pytest {' '.join(c2['tests'] if c2 else [])} -q. "
                 "Nie uruchamiaj pełnego zestawu pytest. Napraw błędy tak, aby te testy przeszły; "
                 "nie zmieniaj plików spoza listy kandydata.")
