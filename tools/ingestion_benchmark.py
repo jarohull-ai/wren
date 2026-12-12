@@ -1,122 +1,88 @@
+"""Benchmark ingestii na PRAWDZIwym MemoryIndexer (tools.memory_indexer).
+
+Poprzednia wersja definiowała lokalną atrapę klasy MemoryIndexer i mierzyła
+jej kolejkę — liczby były bez znaczenia. Ta wersja używa prawdziwej
+implementacji (walidacja metadanych, kolejka, worker, sloty); jedynym
+podwójnikiem jest manager slotów przechowujący MemorySlot w pamięci.
+
+Uruchomienie: .venv/bin/python tools/ingestion_benchmark.py [liczba_dokumentow]
+Mierzy wyłącznie narzut kolejki+walidacji+zapisu do slotów w procesie
+(bez dysku, embeddingów i sieci), więc wyniki nie są miarą ingestii E2E.
+"""
+
+from __future__ import annotations
+
 import asyncio
+import sys
 import time
-import random
-from typing import List, Dict
+from pathlib import Path
 
-# Assume these imports are available from the project structure
-# from .memory_indexer import MemoryIndexer
-# from .slot_manager import SlotManager
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-# --- Mocking necessary components for execution since actual imports are unavailable ---
-class MockMemoryIndexer:
-    """Mock for MemoryIndexer to simulate async queue behavior."""
+from tools.memory_indexer import MemoryIndexer, MemorySlot  # noqa: E402
+
+
+class Slots:
+    """Podwójnik managera slotów: przechowuje prawdziwe MemorySlot."""
+
     def __init__(self):
-        self.queue = asyncio.Queue()
-        self.slot_manager = MockSlotManager()
+        self.slots = {"slot-a": MemorySlot("slot-a")}
 
-    async def index_item(self, item_id: str):
-        await self.queue.put(item_id)
+    async def get_slot(self, slot_id):
+        return self.slots.get(slot_id)
 
-    async def get_item(self, item_id: str) -> str:
-        # Simulate lookup time
-        await asyncio.sleep(0.001)
-        return f"Indexed content for {item_id}"
 
-class MockSlotManager:
-    """Mock for SlotManager."""
-    def __init__(self):
-        self.slots: Dict[str, str] = {}
+def _metadata(doc_id: str) -> dict:
+    return {"doc_id": doc_id, "source": "benchmark",
+            "ingestion_timestamp": "2026-12-12T00:00:00Z",
+            "content_summary": "benchmark document"}
 
-    def get_slot(self, key: str) -> str:
-        return self.slots.get(key, "")
 
-    def set_slot(self, key: str, value: str):
-        self.slots[key] = value
-
-# Replace with actual imports if available:
-MemoryIndexer = MockMemoryIndexer
-SlotManager = MockSlotManager
-# --- End Mocking ---
-
-# Configuration for benchmark
-NUM_ITEMS = 1000
-CONCURRENT_TASKS = 50
-BENCHMARK_PATH = "benchmark_path" # Placeholder for the path to test
-
-async def benchmark_ingestion(indexer: MemoryIndexer, num_items: int, concurrency: int):
-    """Benchmarks the ingestion throughput using the async MemoryIndexer."""
-    print(f"--- Starting Ingestion Benchmark ---")
-    print(f"Items to ingest: {num_items}, Concurrency: {concurrency}")
-
-    start_time = time.perf_counter()
-    tasks = []
-
-    # 1. Create tasks for ingestion
+async def benchmark_ingestion(indexer: MemoryIndexer, slots: Slots, num_items: int) -> float:
+    """Enqueue num_items documents into the real indexer (worker must run)."""
+    start = time.perf_counter()
     for i in range(num_items):
-        item_id = f"item_{i}"
-        # Simulate adding an item to the ingestion queue
-        tasks.append(indexer.index_item(item_id))
-
-    # 2. Run tasks concurrently
-    try:
-        await asyncio.gather(*tasks)
-    except Exception as e:
-        print(f"An error occurred during ingestion: {e}")
-        return 0.0
-
-    end_time = time.perf_counter()
-    duration = end_time - start_time
-    total_items = num_items
-    throughput = total_items / duration
-
-    print("--- Benchmark Complete ---")
-    print(f"Total items processed: {total_items}")
-    print(f"Total time taken: {duration:.4f} seconds")
-    print(f"Measured Throughput: {throughput:.2f} items/second")
+        res = await indexer.index_document(
+            f"item-{i}", {"text": f"document {i}"}, _metadata(f"item-{i}"), {"slot-a": 0.9})
+        assert res["status"] == "queued", res
+    await indexer.queue.join()
+    elapsed = time.perf_counter() - start
+    stored = len(slots.slots["slot-a"].document_references)
+    assert stored == num_items, f"stored {stored} != enqueued {num_items}"
+    throughput = num_items / elapsed if elapsed else 0.0
+    print(f"Items: {num_items}\nElapsed: {elapsed:.3f}s\n"
+          f"Throughput: {throughput:.2f} documents/s\nStored references: {stored}")
     return throughput
 
-async def targeted_test(indexer: MemoryIndexer, path: str):
-    """Performs a targeted test on a specific path."""
-    print(f"\n--- Starting Targeted Test on Path: {path} ---")
-    
-    # Simulate a specific operation on the path
-    test_item_id = "test_path_check"
-    await indexer.index_item(test_item_id)
-    
-    retrieved_content = await indexer.get_item(test_item_id)
-    
-    print(f"Targeted Test Result for {test_item_id}: {retrieved_content}")
-    if "Indexed content" in retrieved_content:
-        print("Targeted Test PASSED.")
-        return True
-    else:
-        print("Targeted Test FAILED.")
-        return False
 
-async def main():
-    # Initialize components
-    indexer = MemoryIndexer()
-    slot_manager = SlotManager()
-    
-    # 1. Run the benchmark
-    benchmark_throughput = await benchmark_ingestion(indexer, NUM_ITEMS, CONCURRENT_TASKS)
-    
-    # 2. Run the targeted test
-    test_success = await targeted_test(indexer, BENCHMARK_PATH)
-    
-    print("\n--- Summary ---")
-    print(f"Benchmark Throughput: {benchmark_throughput:.2f} items/s")
-    print(f"Targeted Test Status: {'SUCCESS' if test_success else 'FAILURE'}")
+async def targeted_check(indexer: MemoryIndexer, slots: Slots) -> bool:
+    res = await indexer.index_document(
+        "target-1", {"text": "hello"}, _metadata("target-1"), {"slot-a": 0.9})
+    assert res["status"] == "queued", res
+    await indexer.queue.join()
+    ok = any(ref["doc_id"] == "target-1" for ref in slots.slots["slot-a"].document_references)
+    print(f"Targeted check: {'PASSED' if ok else 'FAILED'}")
+    return ok
+
+
+async def main(num_items: int = 200) -> int:
+    slots = Slots()
+    indexer = MemoryIndexer(slots)
+    worker = asyncio.create_task(indexer.worker())
+    try:
+        throughput = await benchmark_ingestion(indexer, slots, num_items)
+        ok = await targeted_check(indexer, slots)
+        print(f"Summary: throughput={throughput:.2f} docs/s (in-memory queue only), "
+              f"targeted={'SUCCESS' if ok else 'FAILURE'}")
+        return 0 if ok else 1
+    finally:
+        worker.cancel()
+        try:
+            await worker
+        except asyncio.CancelledError:
+            pass
+
 
 if __name__ == "__main__":
-    # Use asyncio.run to execute the main async function
-    try:
-        asyncio.run(main())
-    except RuntimeError as e:
-        # Handle potential RuntimeError if run in an already running event loop (e.g., some IDEs)
-        if "Event loop is closed" in str(e):
-            print("Caught RuntimeError: Event loop is closed. Attempting to run in a fresh loop.")
-            asyncio.set_event_loop(asyncio.new_event_loop())
-            asyncio.run(main())
-        else:
-            raise e
+    _n = int(sys.argv[1]) if len(sys.argv) > 1 else 200
+    raise SystemExit(asyncio.run(main(_n)))
