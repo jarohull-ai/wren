@@ -41,6 +41,15 @@ CANDIDATES = [
         "keywords": ["memory-indexer-core", "memory indexer", "memoryindexer", "indexer"],
     },
     {
+        "id": "lab-thresholds-tests",
+        "name": "Testy progowe MemoryIndexer z laba (zachowania progowe)",
+        "paths": ["workbench/wren-lab/tests/test_memory_indexer_thresholds.py"],
+        "tests": ["workbench/wren-lab/tests/test_memory_indexer_thresholds.py"],
+        "promote_map": [("workbench/wren-lab/tests/test_memory_indexer_thresholds.py",
+                         "tests/test_memory_indexer_thresholds.py")],
+        "keywords": ["lab-thresholds", "thresholds", "progowe", "lab"],
+    },
+    {
         "id": "data-pipeline-tests",
         "name": "Testy integracyjne potoku danych",
         "paths": ["tests/test_data_pipeline_integration.py"],

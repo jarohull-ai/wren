@@ -39,7 +39,9 @@ class FakeRunner:
 
 
 def test_memory_indexer_core_candidate_registered():
-    assert "memory-indexer-core" in [c["id"] for c in pg.CANDIDATES]
+    ids = [c["id"] for c in pg.CANDIDATES]
+    assert "memory-indexer-core" in ids
+    assert "lab-thresholds-tests" in ids
 
 
 def test_gate_requires_permission_before_test(tmp_base):
