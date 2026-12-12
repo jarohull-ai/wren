@@ -447,6 +447,13 @@ def test_self_check_phrase_is_analyzed_by_model(isolated_paths, monkeypatch: pyt
     assert hist[-1]["model"] == "self-check + model czatu"
 
 
+def test_goose_refuses_bare_full_pytest(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("WREN_TERMINAL_AGENT", "goose")
+    isolated_paths["switches"].write_text(json.dumps({"goose_hands": True}), encoding="utf-8")
+    resp = qb._handle_goose_do("pytest -v")
+    assert "całego zestawu pytest" in resp["reply"]
+
+
 def test_hermes_timeout_is_bounded(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("WREN_HERMES_TIMEOUT", "5")
     assert qb._hermes_timeout_seconds() == 30

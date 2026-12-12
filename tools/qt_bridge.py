@@ -1146,6 +1146,23 @@ def _handle_hermes_do(task_text: str) -> dict:
 
 
 def _handle_goose_do(task_text: str) -> dict:
+    # Refuse bare full-suite pytest: it runs for many minutes and its
+    # browser tests open visible Chromium windows on the desktop.
+    _toks = (task_text or "").strip().split()
+    _bare_pytest = (
+        (_toks[:1] == ["pytest"] and all(t.startswith("-") for t in _toks[1:]))
+        or (_toks[:3] in (["python", "-m", "pytest"], ["python3", "-m", "pytest"])
+            and all(t.startswith("-") for t in _toks[3:]))
+    )
+    if _bare_pytest:
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Odrzucam uruchomienie całego zestawu pytest bez ścieżki — to trwa minutami i odpala widoczne okna przeglądarki z testów. Podaj konkretny plik/katalog, np. `/do pytest tests/test_qt_bridge.py -q`.",
+            "model": "goose",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
     if _terminal_agent_name() == "hermes":
         return _handle_hermes_do(task_text)
     sw = _read_switches()
@@ -1209,8 +1226,44 @@ def _handle_goose_do(task_text: str) -> dict:
         text=True,
         bufsize=1,
         env=env,
+        start_new_session=True,
     )
     collected = []
+    timed_out = False
+    goose_timeout = 600.0
+    try:
+        goose_timeout = float(os.environ.get("WREN_GOOSE_TIMEOUT", "600"))
+    except ValueError:
+        goose_timeout = 600.0
+    if goose_timeout <= 0:
+        goose_timeout = 600.0
+    deadline = time.monotonic() + goose_timeout
+    while proc.poll() is None:
+        if time.monotonic() >= deadline:
+            timed_out = True
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+            break
+        if proc.stdout is None:
+            time.sleep(0.1)
+            continue
+        ready, _, _ = select.select([proc.stdout], [], [], 0.5)
+        if ready:
+            line = proc.stdout.readline()
+            if line:
+                clean = line.rstrip("\r\n")
+                collected.append(clean)
+                print(json.dumps({"ok": True, "cmd": "term_line", "line": clean}, ensure_ascii=False), flush=True)
     if proc.stdout is not None:
         for line in proc.stdout:
             clean = line.rstrip("\r\n")
@@ -1221,6 +1274,8 @@ def _handle_goose_do(task_text: str) -> dict:
     print(json.dumps({"ok": True, "cmd": "term_done", "exit_code": proc.returncode}, ensure_ascii=False), flush=True)
     raw_out = "\n".join(collected[-25:]) if len(collected) > 25 else "\n".join(collected)
     out = _clean_agent_output(raw_out, task_text) or raw_out
+    if timed_out:
+        out = (out + "\n" if out else "") + f"Goose timed out after {int(goose_timeout)}s; no result was accepted."
     reply = f"[Goose finished in {dt_ms / 1000.0:.1f}s]\n\n{out or '(no output)'}"
     return {
         "ok": True,
