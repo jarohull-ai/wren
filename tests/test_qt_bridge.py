@@ -428,6 +428,15 @@ def test_hermes_inherits_wren_model_unless_explicitly_overridden(isolated_paths,
     assert qb._terminal_agent_name() == "goose"
 
 
+def test_self_check_handler_reports_live_state(isolated_paths):
+    res = qb._handle_self_check("sprawdź siebie")
+    assert res["model"] == "self-check"
+    assert res["reply"].startswith("Self-check")
+    assert "Przełączniki ON:" in res["reply"]
+    assert "Autonomia:" in res["reply"]
+    assert "Vault (Obsidian):" in res["reply"]
+
+
 def test_hermes_timeout_is_bounded(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("WREN_HERMES_TIMEOUT", "5")
     assert qb._hermes_timeout_seconds() == 30

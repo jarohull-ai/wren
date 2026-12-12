@@ -826,7 +826,9 @@ def _heartbeat_context_line() -> str:
                 if vnotes else f"Obsidian Vault ({vdir}): empty"
             )
             sw = _read_switches()
-            cap_hints = []
+            cap_hints = [
+                "Self-check is available: when the user asks about your own state, capabilities, gaps or what is not working, reply ONLY with [[SELFCHECK:]] so the system answers from live probes instead of guessing."
+            ]
             if sw.get("subagent_worker", False):
                 cap_hints.append(
                     "Local Subagent (micro-swarm) is ON: to delegate heavy/repetitive drafting, summaries, or code snippets to your free local Ollama Worker (with automated verification gate), "
@@ -2025,9 +2027,85 @@ def _is_screen_intent(text: str) -> bool:
     ))
 
 
+def _handle_self_check(task_text: str = "") -> dict:
+    """Grounded self-diagnosis from live probes only (no LLM guessing):
+    switches, autonomy breaker, Ollama, runner choice, git, test
+    cache, Vault and chat-history size. Never raises."""
+    _t0 = time.monotonic()
+    lines = ["Self-check (dane na żywo, bez zgadywania):"]
+    try:
+        sw = _read_switches()
+        on = sorted(k for k, v in sw.items() if v is True)
+        off = sorted(k for k, v in sw.items() if v is False)
+        lines.append(f"- Przełączniki ON: {', '.join(on) or 'brak'}")
+        lines.append(f"- Przełączniki OFF: {', '.join(off) or 'brak'}")
+        lines.append(f"- Model czatu: {sw.get('ollama_model') or '?'}")
+    except Exception:
+        lines.append("- Przełączniki: ?")
+    try:
+        from tools import autonomous_loop as _al
+        _h = _al.autonomy_health()
+        _paused, _rem = _al.autonomy_pause_remaining()
+        _auto = "włączona" if _read_switches().get("autonomous_loop", False) else "wyłączona"
+        _pause_txt = f"{_rem}s" if _paused else "brak"
+        lines.append(f"- Autonomia: {_auto}; porażki z rzędu: {int(_h.get('consecutive_failures') or 0)}; pauza hamulca: {_pause_txt}")
+    except Exception:
+        lines.append("- Autonomia: ?")
+    try:
+        _ping = ollama.ping(timeout=2)
+        _lm = ollama.list_models(timeout=3)
+        _names = ", ".join(_lm.get("models") or []) or "brak"
+        lines.append(f"- Ollama: {'działa' if _ping.get('ok') else 'NIE odpowiada'}; modele: {_names}")
+    except Exception:
+        lines.append("- Ollama: ?")
+    try:
+        from tools import runner as _r
+        _srv = _r.find_server()
+        lines.append(f"- Runner lokalny: {Path(_srv['path']).name if _srv else 'brak'}")
+    except Exception:
+        lines.append("- Runner lokalny: ?")
+    try:
+        _gs = subprocess.run(["git", "-C", str(BASE), "status", "--porcelain"], capture_output=True, text=True, timeout=5)
+        _dirty = sum(1 for ln in (_gs.stdout or "").splitlines() if ln and not ln.startswith("??"))
+        _untracked = sum(1 for ln in (_gs.stdout or "").splitlines() if ln.startswith("??"))
+        _br = subprocess.run(["git", "-C", str(BASE), "branch", "--show-current"], capture_output=True, text=True, timeout=5)
+        _ahead = subprocess.run(["git", "-C", str(BASE), "rev-list", "--count", f"origin/{_br.stdout.strip()}..HEAD"], capture_output=True, text=True, timeout=5)
+        lines.append(f"- Git: gałąź {_br.stdout.strip() or '?'} (+{_ahead.stdout.strip() or '?'} do push); zmienione trackowane: {_dirty}, nietrackowane: {_untracked}")
+    except Exception:
+        lines.append("- Git: ?")
+    try:
+        _cache = json.loads((BASE / ".pytest_cache" / "v" / "cache" / "lastfailed").read_text(encoding="utf-8"))
+        _main_red = sum(1 for k in _cache if k.startswith("tests/"))
+        _lab_red = sum(1 for k in _cache if "wren-lab" in k)
+        lines.append(f"- Testy (ostatni zapisany run, nie bieżący): główne {_main_red} czerwonych, wren-lab {_lab_red}")
+    except Exception:
+        lines.append("- Testy (cache): brak danych")
+    try:
+        _vd = _vault_dir()
+        _notes = _list_vault_notes(limit=500)
+        lines.append(f"- Vault (Obsidian): {_vd} ({len(_notes)} notatek)")
+    except Exception:
+        lines.append("- Vault: ?")
+    try:
+        lines.append(f"- Historia czatu: {len(_read_chat_history(1000))} wpisów")
+    except Exception:
+        pass
+    lines.append("- Uwaga: to są fakty z sond; ocena braków strategicznych to osobna rozmowa.")
+    return {"ok": True, "cmd": "chat", "reply": "\n".join(lines), "model": "self-check",
+            "rule_only": True, "latency_ms": round((time.monotonic() - _t0) * 1000, 1)}
+
+
 def _handle_chat(text: str) -> dict:
     stripped = (text or "").strip()
     sw_now = _read_switches()
+    _low = stripped.lower()
+    if _low.startswith(("/selfcheck", "/self-check")) or any(
+            p in _low for p in ("self-check", "self check", "autodiagnoza",
+                                "sprawdź siebie", "co u ciebie nie działa",
+                                "czego ci brakuje")):
+        res = _handle_self_check(stripped)
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
+        return res
     if sw_now.get("duplex_listening", False):
         _stop_speaking()
     if stripped.lower().startswith("/cam ") or stripped.lower() == "/cam":
@@ -2157,6 +2235,7 @@ def _handle_chat(text: str) -> dict:
             ("LEARN", _re.compile(r"\[\[LEARN:\s*(.+?)\]\]", _re.S), "browser_web", _handle_learn),
             ("WEB", _re.compile(r"\[\[WEB:\s*(.+?)\]\]", _re.S), "browser_web", _handle_web_read),
             ("GUI", _re.compile(r"\[\[GUI:\s*(.+?)\]\]", _re.S), "app_control", _handle_gui_control),
+            ("SELFCHECK", _re.compile(r"\[\[SELFCHECK:\s*(.*?)\]\]", _re.S), None, _handle_self_check),
         )
         _max_agent_steps = max(1, int(os.environ.get("WREN_AGENT_MAX_STEPS", "4")))
         _last_tool_out = ""
@@ -2169,6 +2248,8 @@ def _handle_chat(text: str) -> dict:
                     continue
                 if _tname == "MAIL":
                     _enabled = bool(_sw_now.get("email_read_jaro", False) or _sw_now.get("email_read_wren", False))
+                elif _switch is None:
+                    _enabled = True
                 else:
                     _enabled = bool(_sw_now.get(_switch, False))
                 if _enabled:
@@ -2189,7 +2270,7 @@ def _handle_chat(text: str) -> dict:
                 reply = _last_tool_out or reply
                 already_spoke = bool(_read_switches().get("voice", False))
                 break
-            if _tname in ("LEARN", "GUI"):
+            if _tname in ("LEARN", "GUI", "SELFCHECK"):
                 reply = _last_tool_out or reply
                 break
             _next = _call_llm_raw(
@@ -2200,9 +2281,9 @@ def _handle_chat(text: str) -> dict:
                 "Otherwise give the final answer now, concisely, in the user's language (Polish if Polish). Do not mention tags."
             )
             reply = _next or _last_tool_out or reply
-        if _last_tool_out and not _re.sub(r"\[\[(?:DO|WEB|GUI|LEARN|WORKER|GH|DRIVE|MAIL|PLAN|CAM|SCREEN):.*?\]\]", "", reply, flags=_re.S).strip():
+        if _last_tool_out and not _re.sub(r"\[\[(?:DO|WEB|GUI|LEARN|WORKER|GH|DRIVE|MAIL|PLAN|CAM|SCREEN|SELFCHECK):.*?\]\]", "", reply, flags=_re.S).strip():
             reply = _last_tool_out
-        reply = _re.sub(r"\[\[(?:DO|WEB|GUI|LEARN|WORKER|GH|DRIVE|MAIL|PLAN|CAM|SCREEN):.*?\]\]", "", reply, flags=_re.S).strip()
+        reply = _re.sub(r"\[\[(?:DO|WEB|GUI|LEARN|WORKER|GH|DRIVE|MAIL|PLAN|CAM|SCREEN|SELFCHECK):.*?\]\]", "", reply, flags=_re.S).strip()
     finally:
         _runner.SYSTEM_PROMPT = orig_sys
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
