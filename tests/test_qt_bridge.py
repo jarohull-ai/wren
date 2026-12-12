@@ -490,6 +490,35 @@ def test_promotion_ask_then_approval_runs_test(isolated_paths, monkeypatch: pyte
     assert pg.load_state()["candidates"]["ingestion-benchmark"]["status"] == "awaiting_promotion_permission"
 
 
+def test_pending_offer_saved_and_injected_on_delayed_affirmation(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    import gui.chat as gui_chat
+    monkeypatch.setattr(qb, "PENDING_OFFER_PATH", isolated_paths["history"].parent / "pending_offer.json")
+    monkeypatch.setattr(qb, "_heartbeat_context_line", lambda: "")
+    monkeypatch.setattr(qb, "_vault_rag_context", lambda q: "")
+    monkeypatch.setattr(qb, "_working_memory_context", lambda: "")
+    qb._save_pending_offer("Czy chcesz, żebym utworzył plik memory.json w workbench/wren-lab/self/?", "rozwiń mechanizm")
+    seen = {}
+
+    def fake_turn(text):
+        from tools import runner as _r
+        seen["sys"] = _r.SYSTEM_PROMPT
+        return {"ok": True, "reply": "Tworzę plik memory.json.", "model": "test", "rule_only": False}
+
+    monkeypatch.setattr(gui_chat, "chat_turn", fake_turn)
+    resp = qb._handle_chat("tak, zrób")
+    assert "Pending offer" in seen["sys"] and "memory.json" in seen["sys"]
+    assert resp["reply"].startswith("Tworzę plik")
+    assert qb._load_pending_offer() == {}  # consumed
+
+
+def test_working_memory_keeps_wren_reply_tail(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    isolated_paths["switches"].write_text(json.dumps({"working_memory": True}), encoding="utf-8")
+    for i in range(6):
+        qb._append_chat_history(f"pytanie {i}", "x" * 400 + f" KOŃCOWE PYTANIE {i}?")
+    ctx = qb._working_memory_context()
+    assert "KOŃCOWE PYTANIE 5?" in ctx
+
+
 def test_hermes_timeout_is_bounded(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("WREN_HERMES_TIMEOUT", "5")
     assert qb._hermes_timeout_seconds() == 30

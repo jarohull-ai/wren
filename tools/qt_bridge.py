@@ -31,6 +31,7 @@ SWITCHES_PATH = BASE / "self" / "switches.json"
 MEMORIES_PATH = BASE / "self" / "memories.json"
 HEARTBEAT_PATH = BASE / "self" / "system_heartbeat.json"
 CHAT_HISTORY_PATH = BASE / "self" / "qt_chat_history.json"
+PENDING_OFFER_PATH = BASE / "self" / "pending_offer.json"
 SCHEDULE_PATH = BASE / "self" / "schedule.json"
 TASKS_PATH = BASE / "self" / "tasks.md"
 VOICES_DIR = BASE / "voices"
@@ -752,6 +753,55 @@ def _append_chat_history(user_text: str, reply_text: str, model=None, limit: int
 
 def _handle_get_history() -> dict:
     return {"ok": True, "cmd": "history", "messages": _read_chat_history(100)}
+
+
+def _save_pending_offer(question: str, user_text: str = "") -> None:
+    """Persist Wren's last offer/question so a delayed short 'tak'
+    still resolves against it after a long pause (or restart)."""
+    try:
+        PENDING_OFFER_PATH.parent.mkdir(parents=True, exist_ok=True)
+        PENDING_OFFER_PATH.write_text(
+            json.dumps({"question": (question or "")[-800:], "user_text": user_text,
+                        "ts": time.time()}, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _load_pending_offer() -> dict:
+    try:
+        data = json.loads(PENDING_OFFER_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("question"):
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def _clear_pending_offer() -> None:
+    try:
+        PENDING_OFFER_PATH.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _reply_is_offer(reply: str) -> bool:
+    r = (reply or "").strip()
+    if not r:
+        return False
+    low = r.lower()
+    return r.endswith("?") or any(p in low for p in (
+        "czy chcesz", "czy mam", "czy pozwolisz", "czy to by ci odpowiadało",
+        "jeśli tak, napisz", "jesli tak, napisz", "napisz: tak", "co dokładnie chcesz"))
+
+
+def _is_short_affirmation(text: str) -> bool:
+    low = (text or "").strip().lower()
+    if not low or len(low.split()) > 8:
+        return False
+    return any(w in low for w in (
+        "tak", "dobrze", "jasne", "ok", "zrób", "zrob", "utwórz", "utworz",
+        "twórz", "tworz", "dawaj", "śmiało", "smialo"))
 
 
 def _handle_clear_chat() -> dict:
@@ -1637,9 +1687,15 @@ def _working_memory_context() -> str:
             parts.append(f"[Active Plan (self/active_plan.md):\n{plan[:750]}\n]")
     except Exception:
         pass
-    hist = _read_chat_history(limit=4)
+    hist = _read_chat_history(limit=8)
     if hist:
-        lines = [f"{m['who']}: {m['text'][:150]}" for m in hist[-4:]]
+        lines = []
+        for m in hist[-8:]:
+            _t = m["text"]
+            # Her replies often put the actual question at the END;
+            # keep the tail for Wren, head for the user.
+            _t = _t[-300:] if m["who"] == "Wren" else _t[:150]
+            lines.append(f"{m['who']}: {_t}")
         parts.append("[Recent conversation turns:\n" + "\n".join(lines) + "\n]")
     if _read_switches().get("autonomous_loop", False):
         parts.append(
@@ -2423,7 +2479,19 @@ def _handle_chat(text: str) -> dict:
             _lessons_ctx = _lm.summarize_for_planner(max_chars=600, kinds=("user_correction",))
         except Exception:
             pass
-        extra = "\n".join(x for x in (ctx, rag, wmem, _lessons_ctx) if x)
+        _pending_ctx = ""
+        _pending = _load_pending_offer()
+        if _pending and _is_short_affirmation(stripped):
+            _pending_ctx = (
+                "[Pending offer from your earlier reply — the user is answering it NOW, possibly after a long pause. "
+                f"Their reply: {stripped!r}. Your earlier message ended with / contained this offer or question:\n"
+                f"{_pending.get('question', '')[-600:]}\n"
+                "Treat their short reply as the answer to that offer (yes = do it / proceed as offered; "
+                "unclear = ask one clarifying question that references the offer). "
+                "Do not pretend you do not know what they mean.]"
+            )
+            _clear_pending_offer()
+        extra = "\n".join(x for x in (ctx, rag, wmem, _lessons_ctx, _pending_ctx) if x)
         if extra:
             _runner.SYSTEM_PROMPT = orig_sys + "\n" + extra
         res = gui_chat.chat_turn(text)
@@ -2532,6 +2600,10 @@ def _handle_chat(text: str) -> dict:
     finally:
         _runner.SYSTEM_PROMPT = orig_sys
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    if _reply_is_offer(reply):
+        _save_pending_offer(reply, stripped)
+    else:
+        _clear_pending_offer()
     _append_chat_history(stripped, reply, res.get("model"))
     if reply and not already_spoke and _read_switches().get("voice", False):
         _speak_async(reply)
