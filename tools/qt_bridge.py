@@ -827,7 +827,8 @@ def _heartbeat_context_line() -> str:
             )
             sw = _read_switches()
             cap_hints = [
-                "Self-check is available: when the user asks about your own state, capabilities, gaps or what is not working, reply ONLY with [[SELFCHECK:]] so the system answers from live probes instead of guessing."
+                "Self-check is available: when the user asks about your own state, capabilities, gaps or what is not working, reply ONLY with [[SELFCHECK:]] so the system answers from live probes instead of guessing.",
+                "Promotion gate: when the user asks about new tools/experiments awaiting promotion, or asks you to test one, reply ONLY with [[PROMOTE: list]] or [[PROMOTE: ask-test <id>]]. Never test or promote anything without the user's explicit permission in this conversation."
             ]
             if sw.get("subagent_worker", False):
                 cap_hints.append(
@@ -2082,6 +2083,110 @@ def _is_screen_intent(text: str) -> bool:
     ))
 
 
+def _promotion_approval(text: str):
+    """Map a short explicit consent in chat to a pending gate action.
+
+    Returns (action, candidate_id) or None. Only fires while a
+    permission is actually pending, so casual conversation is untouched.
+    """
+    try:
+        from tools import promotion_gate as _pg
+        pending = _pg.pending_permissions()
+    except Exception:
+        return None
+    if not pending:
+        return None
+    low = (text or "").strip().lower()
+    if len(low.split()) > 6:
+        return None
+    short_yes = low in ("tak", "ok", "dobrze", "jasne") or any(
+        w in low for w in ("testuj", "awansuj", "promuj", "popraw", "napraw", "zezwalam", "pozwalam", "zgoda"))
+    if not short_yes:
+        return None
+    for p in pending:
+        cid, status = p["id"], p["status"]
+        if status == "awaiting_test_permission" and "awansuj" not in low and "popraw" not in low and "napraw" not in low:
+            return ("test", cid)
+        if status == "awaiting_promotion_permission" and (
+                "awansuj" in low or "promuj" in low or low in ("tak", "ok", "dobrze", "jasne")):
+            return ("promote", cid)
+        if status == "awaiting_fix_permission" and (
+                "popraw" in low or "napraw" in low or low in ("tak", "ok", "dobrze", "jasne")):
+            return ("fix", cid)
+    return None
+
+
+def _handle_promotion(arg: str = "") -> dict:
+    """Promotion-gate chat commands. Nothing is tested or promoted
+    without the owner's explicit permission in this conversation."""
+    from tools import promotion_gate as _pg
+
+    def _ret(reply):
+        return {"ok": True, "cmd": "chat", "reply": reply,
+                "model": "promotion-gate", "rule_only": True, "latency_ms": 0.0}
+
+    raw = (arg or "").strip()
+    low = raw.lower()
+    if low in ("", "list", "status", "lista"):
+        return _ret(_pg.render_list())
+    parts = raw.split(None, 1)
+    cmd = parts[0].lower() if parts else ""
+    rest = parts[1] if len(parts) > 1 else ""
+    cand = _pg.find_candidate(rest) if rest else None
+    cid = cand["id"] if cand else rest.strip()
+    if cmd in ("ask-test", "ask"):
+        r = _pg.ask_test(cid)
+        if not r.get("ok"):
+            return _ret(f"Bramka awansu: {r.get('error')}")
+        return _ret(f"Znalazłam kandydata: {r['candidate']['name']} ({cid}).\n"
+                    f"Czy pozwolisz mi go przetestować w izolacji (bez ruszania głównego kodu)?\n"
+                    f"Jeśli tak, napisz: tak, testuj {cid}")
+    if cmd == "test":
+        r = _pg.approve_and_test(cid)
+        if not r.get("ok"):
+            return _ret(f"Bramka awansu: {r.get('error')}")
+        return _ret(_pg.render_eval(cid, r))
+    if cmd == "ask-promote":
+        r = _pg.ask_promote(cid)
+        if not r.get("ok"):
+            return _ret(f"Bramka awansu: {r.get('error')}")
+        return _ret(f"Test kandydata {cid} jest OK. Czy pozwolisz mi awansować go do głównego kodu?\n"
+                    f"Jeśli tak, napisz: tak, awansuj {cid}")
+    if cmd == "promote":
+        r = _pg.approve_promote(cid)
+        if not r.get("ok"):
+            return _ret(f"Bramka awansu: {r.get('error')}")
+        return _ret(f"Awans wykonany ({cid}): {'; '.join(r.get('copied') or [])}.\n"
+                    "Pliki są gotowe do commita (bramka nie commituje sama) — mogę przygotować commit na Twoją prośbę.")
+    if cmd == "ask-fix":
+        r = _pg.ask_fix(cid)
+        if not r.get("ok"):
+            return _ret(f"Bramka awansu: {r.get('error')}")
+        return _ret(f"Znalazłam błędy w {cid} (szczegóły w ostatnim raporcie testu). "
+                    f"Czy pozwolisz mi je poprawić i ponowić test?\nJeśli tak, napisz: tak, popraw {cid}")
+    if cmd == "fix":
+        def _fix(_cid):
+            c2 = _pg.find_candidate(_cid)
+            res = _handle_goose_do(
+                f"Napraw kandydata bramki awansu '{_cid}' ({c2['name'] if c2 else ''}). "
+                f"Pliki i testy: {', '.join(c2['tests'] if c2 else [])}. "
+                f"Uruchom tylko te testy poleceniem: .venv/bin/python -m pytest {' '.join(c2['tests'] if c2 else [])} -q. "
+                "Nie uruchamiaj pełnego zestawu pytest. Napraw błędy tak, aby te testy przeszły; "
+                "nie zmieniaj plików spoza listy kandydata.")
+            return (res.get("reply") or "")[:500]
+        r = _pg.approve_and_fix(cid, fix_fn=_fix)
+        if not r.get("ok"):
+            return _ret(f"Bramka awansu: {r.get('error')}")
+        reply = _pg.render_eval(cid, r)
+        if r.get("fix_note"):
+            reply += f"\nPoprawka agenta: {r['fix_note']}"
+        return _ret(reply)
+    return _ret("Nie rozumiem polecenia bramki. Dostępne: /promote (lista), "
+                "/promote ask-test <id>, /promote test <id> (po zgodzie), "
+                "/promote ask-promote <id>, /promote promote <id> (po zgodzie), "
+                "/promote ask-fix <id>, /promote fix <id> (po zgodzie).\n" + _pg.render_list())
+
+
 def _handle_self_check(task_text: str = "") -> dict:
     """Grounded self-diagnosis from live probes only (no LLM guessing):
     switches, autonomy breaker, Ollama, runner choice, git, test
@@ -2136,6 +2241,13 @@ def _handle_self_check(task_text: str = "") -> dict:
     except Exception:
         lines.append("- Testy (cache): brak danych")
     try:
+        from tools import promotion_gate as _pg
+        _pend = _pg.pending_permissions()
+        _cands = [c["id"] for c in _pg.discover() if c["status"] not in ("promoted", "missing")]
+        lines.append(f"- Bramka awansu: kandydaci: {', '.join(_cands) or 'brak'}; czeka na decyzję: {', '.join(p['id'] for p in _pend) or 'nic'}")
+    except Exception:
+        lines.append("- Bramka awansu: ?")
+    try:
         _vd = _vault_dir()
         _notes = _list_vault_notes(limit=500)
         lines.append(f"- Vault (Obsidian): {_vd} ({len(_notes)} notatek)")
@@ -2169,6 +2281,28 @@ def _handle_chat(text: str) -> dict:
             res = {**res, "reply": _analysis}
         _append_chat_history(stripped, res.get("reply") or "",
                              "self-check + model czatu" if _analysis else res.get("model"))
+        return res
+    _promo = _promotion_approval(stripped)
+    if _promo:
+        _act, _cid = _promo
+        res = _handle_promotion(f"{_act} {_cid}")
+        if _act in ("test", "fix"):
+            _analysis = _call_llm_raw(
+                f"User asked: {text}\n\nPromotion gate result:\n{res.get('reply') or ''}\n\n"
+                "Answer in Polish in your own words: interpret this verdict — what works, what is broken and what needs fixing, grounded ONLY in these facts. Be concrete. Do not invent results not present above."
+            )
+            if _analysis:
+                res = {**res, "reply": _analysis}
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
+        return res
+    if _low.startswith("/promote"):
+        res = _handle_promotion(stripped[len("/promote"):].strip())
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
+        return res
+    _promo_q = _low.split("przetestuj", 1)[1].strip() if "przetestuj" in _low else ""
+    if _promo_q or any(p in _low for p in ("awansu", "promoc", "nowe narzędzie", "nowy tool", "czeka na awans")):
+        res = _handle_promotion(f"ask-test {_promo_q}" if _promo_q else "list")
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if sw_now.get("duplex_listening", False):
         _stop_speaking()
@@ -2300,6 +2434,7 @@ def _handle_chat(text: str) -> dict:
             ("WEB", _re.compile(r"\[\[WEB:\s*(.+?)\]\]", _re.S), "browser_web", _handle_web_read),
             ("GUI", _re.compile(r"\[\[GUI:\s*(.+?)\]\]", _re.S), "app_control", _handle_gui_control),
             ("SELFCHECK", _re.compile(r"\[\[SELFCHECK:\s*(.*?)\]\]", _re.S), None, _handle_self_check),
+            ("PROMOTE", _re.compile(r"\[\[PROMOTE:\s*(.+?)\]\]", _re.S), None, _handle_promotion),
         )
         _max_agent_steps = max(1, int(os.environ.get("WREN_AGENT_MAX_STEPS", "4")))
         _last_tool_out = ""
@@ -2354,9 +2489,9 @@ def _handle_chat(text: str) -> dict:
                 )
             _next = _call_llm_raw(_prompt)
             reply = _next or _last_tool_out or reply
-        if _last_tool_out and not _re.sub(r"\[\[(?:DO|WEB|GUI|LEARN|WORKER|GH|DRIVE|MAIL|PLAN|CAM|SCREEN|SELFCHECK):.*?\]\]", "", reply, flags=_re.S).strip():
+        if _last_tool_out and not _re.sub(r"\[\[(?:DO|WEB|GUI|LEARN|WORKER|GH|DRIVE|MAIL|PLAN|CAM|SCREEN|SELFCHECK|PROMOTE):.*?\]\]", "", reply, flags=_re.S).strip():
             reply = _last_tool_out
-        reply = _re.sub(r"\[\[(?:DO|WEB|GUI|LEARN|WORKER|GH|DRIVE|MAIL|PLAN|CAM|SCREEN|SELFCHECK):.*?\]\]", "", reply, flags=_re.S).strip()
+        reply = _re.sub(r"\[\[(?:DO|WEB|GUI|LEARN|WORKER|GH|DRIVE|MAIL|PLAN|CAM|SCREEN|SELFCHECK|PROMOTE):.*?\]\]", "", reply, flags=_re.S).strip()
     finally:
         _runner.SYSTEM_PROMPT = orig_sys
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)

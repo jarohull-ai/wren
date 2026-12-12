@@ -454,6 +454,24 @@ def test_goose_refuses_bare_full_pytest(isolated_paths, monkeypatch: pytest.Monk
     assert "całego zestawu pytest" in resp["reply"]
 
 
+def test_promotion_ask_then_approval_runs_test(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    from tools import promotion_gate as pg
+    monkeypatch.setattr(pg, "STATE_PATH", isolated_paths["history"].parent / "promotion_state.json")
+    monkeypatch.setattr(pg, "evaluate_candidate",
+                        lambda cid, base=pg.BASE, timeout=180, runner=None: {
+                            "ok": True, "candidate_id": cid, "passed": True,
+                            "returncode": 0, "duration_s": 0.1,
+                            "summary": "1 passed", "output_tail": ""})
+    monkeypatch.setattr(qb, "_call_llm_raw",
+                        lambda prompt, system_prompt=None: "ANALIZA bramki: test OK.")
+    r1 = qb._handle_chat("/promote ask-test ingestion-benchmark")
+    assert "Czy pozwolisz mi go przetestować" in r1["reply"]
+    assert pg.pending_permissions()
+    r2 = qb._handle_chat("tak, testuj ingestion-benchmark")
+    assert r2["reply"] == "ANALIZA bramki: test OK."
+    assert pg.load_state()["candidates"]["ingestion-benchmark"]["status"] == "tested_ok"
+
+
 def test_hermes_timeout_is_bounded(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("WREN_HERMES_TIMEOUT", "5")
     assert qb._hermes_timeout_seconds() == 30
