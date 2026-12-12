@@ -1,0 +1,181 @@
+"""Unit tests for tools/qt_bridge.py (stdio JSON-lines bridge for Qt6 UI)."""
+
+from __future__ import annotations
+
+import io
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools import qt_bridge as qb
+
+
+@pytest.fixture()
+def isolated_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    sw = tmp_path / "switches.json"
+    mem = tmp_path / "memories.json"
+    hb = tmp_path / "system_heartbeat.json"
+    hist = tmp_path / "qt_chat_history.json"
+    tasks_md = tmp_path / "tasks.md"
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    monkeypatch.setattr(qb, "SWITCHES_PATH", sw)
+    monkeypatch.setattr(qb, "MEMORIES_PATH", mem)
+    monkeypatch.setattr(qb, "HEARTBEAT_PATH", hb)
+    monkeypatch.setattr(qb, "CHAT_HISTORY_PATH", hist)
+    monkeypatch.setattr(qb, "TASKS_PATH", tasks_md)
+    monkeypatch.setattr(qb, "VOICES_DIR", voices)
+    return {"switches": sw, "memories": mem, "heartbeat": hb, "history": hist, "tasks": tasks_md, "voices": voices}
+
+
+def test_set_model_persists_and_restores(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("WREN_OLLAMA_MODEL", raising=False)
+    monkeypatch.setattr(qb.ollama, "ping", lambda timeout=2: {"ok": False})
+    monkeypatch.setattr(qb.brain, "route", lambda _: {"model": "gemma4:12b-it-qat", "backend": "ollama"})
+
+    resp = qb._handle_set_model("gemma4:12b-it-qat")
+    assert resp["ok"] is True
+    saved = json.loads(isolated_paths["switches"].read_text(encoding="utf-8"))
+    assert saved["ollama_model"] == "gemma4:12b-it-qat"
+
+    # Simulate fresh startup without WREN_OLLAMA_MODEL in env
+    monkeypatch.delenv("WREN_OLLAMA_MODEL", raising=False)
+    qb._init_saved_model()
+    assert qb.os.environ["WREN_OLLAMA_MODEL"] == "gemma4:12b-it-qat"
+
+    # Explicit env var takes precedence over saved model
+    monkeypatch.setenv("WREN_OLLAMA_MODEL", "gemma3:4b")
+    qb._init_saved_model()
+    assert qb.os.environ["WREN_OLLAMA_MODEL"] == "gemma3:4b"
+
+
+def test_chat_history_roundtrip_and_clear(isolated_paths):
+    assert qb._handle_get_history() == {"ok": True, "cmd": "history", "messages": []}
+    qb._append_chat_history("Cześć", "Hej Jaro!")
+    qb._append_chat_history("/do ls", "[Goose finished]")
+
+    got = qb._handle_get_history()
+    assert got["ok"] is True
+    assert got["cmd"] == "history"
+    assert len(got["messages"]) == 4
+    assert got["messages"][0] == {"who": "You", "text": "Cześć"}
+    assert got["messages"][1] == {"who": "Wren", "text": "Hej Jaro!"}
+
+    cleared = qb._handle_clear_chat()
+    assert cleared == {"ok": True, "cmd": "clear_chat"}
+    assert qb._handle_get_history()["messages"] == []
+
+
+def test_main_error_response_preserves_cmd(isolated_paths, monkeypatch: pytest.MonkeyPatch, capsys):
+    def boom(_text: str):
+        raise RuntimeError("ollama exploded")
+
+    monkeypatch.setattr(qb, "_handle_chat", boom)
+    monkeypatch.setattr(qb.sys, "stdin", io.StringIO('{"cmd":"chat","text":"hi"}\n{"cmd":"quit"}\n'))
+
+    rc = qb.main()
+    assert rc == 0
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert lines[0]["ok"] is False
+    assert lines[0]["cmd"] == "chat"
+    assert "ollama exploded" in lines[0]["error"]
+    assert lines[1] == {"ok": True, "cmd": "quit"}
+
+
+def test_speak_worker_uses_direct_popen_without_shell(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    calls: list[list[str]] = []
+
+    class FakeProc:
+        def __init__(self, argv, **_kwargs):
+            calls.append(list(argv))
+            self.returncode = 0
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def terminate(self):
+            pass
+
+    monkeypatch.setattr(qb.os.path, "exists", lambda p: "edge-tts" in str(p))
+    monkeypatch.setattr(qb.subprocess, "Popen", FakeProc)
+
+    gen = qb._stop_speaking()
+    qb._speak_worker("Hello $(whoami)", "pl-PL-ZofiaNeural", gen)
+
+    assert len(calls) == 2
+    assert calls[0][0].endswith("edge-tts")
+    assert "bash" not in calls[0][0]
+    assert "--text" in calls[0] and "Hello $(whoami)" in calls[0]
+    assert calls[1][0] == "mpv"
+
+
+def test_clean_tts_text_and_fit_badge(monkeypatch: pytest.MonkeyPatch):
+    assert qb._clean_tts_text("**Hello** `world`   #1") == "Hello world 1"
+    monkeypatch.setattr(qb, "_detect_vram_gb", lambda: 0.0)
+    assert qb._fit_badge(4.0, 32.0) == "PERFECT"
+    assert qb._fit_badge(16.0, 32.0) == "GOOD"
+    assert qb._fit_badge(28.0, 32.0) == "HEAVY"
+    monkeypatch.setattr(qb, "_detect_vram_gb", lambda: 6.0)
+    assert qb._fit_badge(4.0, 16.0) == "PERFECT"
+    assert qb._fit_badge(5.2, 16.0) == "GOOD"
+    assert qb._fit_badge(6.5, 16.0) == "HEAVY"
+    assert qb._normalize_search_query("mini-AGI self-improvement") == "mini AGI self improvement"
+
+
+def test_disk_alert_in_heartbeat(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(qb.ollama, "ping", lambda timeout=2: {"ok": True})
+    monkeypatch.setattr(qb.ollama, "list_models", lambda timeout=2: {"ok": True, "models": []})
+    monkeypatch.setattr(qb.brain, "route", lambda _: {"model": "gemma4:e4b-it-qat", "backend": "ollama"})
+    monkeypatch.setattr(qb, "_disk_usage", lambda _path="/": (93.5, 12.4))
+    notified: list[list[str]] = []
+    monkeypatch.setattr(qb, "_notify_alerts", lambda alerts: notified.append(list(alerts)))
+
+    hb = qb._handle_heartbeat()
+    assert hb["disk_used_pct"] == 93.5
+    assert hb["disk_free_gb"] == 12.4
+    assert any("Low disk" in a for a in hb["alerts"])
+    assert notified and any("Low disk" in a for a in notified[0])
+
+
+def test_tasks_add_toggle_delete(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(qb.ollama, "ping", lambda timeout=2: {"ok": False})
+    monkeypatch.setattr(qb.brain, "route", lambda _: {"model": "gemma4:e4b-it-qat", "backend": "ollama"})
+    monkeypatch.setattr(qb, "_notify_alerts", lambda _alerts: None)
+
+    hb = qb._handle_task_add("Ship Linux Glass Edition")
+    assert len(hb["tasks"]) == 1
+    assert hb["tasks"][0]["text"] == "Ship Linux Glass Edition"
+    assert hb["tasks"][0]["status"] == "open"
+
+    hb = qb._handle_task_toggle(0, True)
+    assert hb["tasks"][0]["status"] == "done"
+
+    hb = qb._handle_task_toggle(0, False)
+    assert hb["tasks"][0]["status"] == "open"
+
+    hb = qb._handle_task_delete(0)
+    assert hb["tasks"] == []
+
+
+def test_autonomous_loop_safety_and_journal(tmp_path: Path):
+    from tools import autonomous_loop as al
+
+    assert al.is_safe_task("DO: pytest workbench/test_app.py")[0] is True
+    assert al.is_safe_task("DO: sudo pacman -S foo")[0] is False
+    assert al.is_safe_task("DO: cat ~/.config/goose/secrets.yaml")[0] is False
+    assert al.is_safe_task("DO: git push --force origin main")[0] is False
+
+    al.append_journal(tmp_path, 1, "DO: create hello.py", "Created hello.py")
+    al.append_journal(tmp_path, 2, "DO: pytest workbench/test_hello.py", "1 passed")
+    recent, last_act = al.read_recent_journal(tmp_path, max_entries=2)
+    assert "Step 1" in recent and "Step 2" in recent
+    assert last_act == "DO: pytest workbench/test_hello.py"

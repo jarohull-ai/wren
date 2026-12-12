@@ -1,0 +1,2 @@
+- [x] Run the real calculator regression tests in workbench/hermes-qa/test_calculator.py and verify the artifact with the deterministic gate.
+- [ ] Review the isolated task report.

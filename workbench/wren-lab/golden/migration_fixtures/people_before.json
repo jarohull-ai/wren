@@ -1,0 +1,89 @@
+{
+  "people": {
+    "Nadia": {
+      "name": "Nadia",
+      "notes": [
+        "neighbour"
+      ],
+      "mentions": 1,
+      "first_seen": "2026-11-12",
+      "last_seen": "2026-11-12",
+      "hidden": false,
+      "roles": {
+        "itself": 0,
+        "owner": 1,
+        "named other": 0,
+        "unknown guest": 0
+      },
+      "aliases": []
+    },
+    "Tomas": {
+      "name": "Tomas",
+      "notes": [
+        "uncle"
+      ],
+      "mentions": 1,
+      "first_seen": "2026-11-12",
+      "last_seen": "2026-11-12",
+      "hidden": false,
+      "roles": {
+        "itself": 0,
+        "owner": 1,
+        "named other": 0,
+        "unknown guest": 0
+      },
+      "aliases": []
+    },
+    "Iris": {
+      "name": "Iris",
+      "notes": [
+        "cousin"
+      ],
+      "mentions": 1,
+      "first_seen": "2026-11-12",
+      "last_seen": "2026-11-12",
+      "hidden": false,
+      "roles": {
+        "itself": 0,
+        "owner": 1,
+        "named other": 0,
+        "unknown guest": 0
+      },
+      "aliases": []
+    },
+    "Bell": {
+      "name": "Bell",
+      "notes": [
+        "librarian"
+      ],
+      "mentions": 1,
+      "first_seen": "2026-11-12",
+      "last_seen": "2026-11-12",
+      "hidden": false,
+      "roles": {
+        "itself": 0,
+        "owner": 1,
+        "named other": 0,
+        "unknown guest": 0
+      },
+      "aliases": []
+    },
+    "Sana": {
+      "name": "Sana",
+      "notes": [
+        "friend"
+      ],
+      "mentions": 1,
+      "first_seen": "2026-11-12",
+      "last_seen": "2026-11-12",
+      "hidden": false,
+      "roles": {
+        "itself": 0,
+        "owner": 1,
+        "named other": 0,
+        "unknown guest": 0
+      },
+      "aliases": []
+    }
+  }
+}

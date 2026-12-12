@@ -1,0 +1,209 @@
+{
+  "version": "v1",
+  "checks_run": 330,
+  "checks_total": 330,
+  "passed": 237,
+  "failed": 93,
+  "overall_pct": 71.82,
+  "recall_at_5": 0.6536,
+  "mrr": 0.539,
+  "per_group": {
+    "1": {
+      "name": "Single-hop recall",
+      "passed": 25,
+      "total": 40,
+      "failed_ids": [
+        "g1-021",
+        "g1-022",
+        "g1-023",
+        "g1-024",
+        "g1-025",
+        "g1-026",
+        "g1-027",
+        "g1-028",
+        "g1-029",
+        "g1-030",
+        "g1-031",
+        "g1-032",
+        "g1-033",
+        "g1-035",
+        "g1-038"
+      ]
+    },
+    "2": {
+      "name": "Multi-hop reasoning",
+      "passed": 13,
+      "total": 30,
+      "failed_ids": [
+        "g2-001",
+        "g2-002",
+        "g2-003",
+        "g2-007",
+        "g2-008",
+        "g2-009",
+        "g2-010",
+        "g2-011",
+        "g2-012",
+        "g2-013",
+        "g2-014",
+        "g2-015",
+        "g2-016",
+        "g2-018",
+        "g2-019",
+        "g2-020",
+        "g2-021"
+      ]
+    },
+    "3": {
+      "name": "Temporal / ordering",
+      "passed": 25,
+      "total": 30,
+      "failed_ids": [
+        "g3-001",
+        "g3-006",
+        "g3-009",
+        "g3-011",
+        "g3-019"
+      ]
+    },
+    "4": {
+      "name": "Knowledge update / correction",
+      "passed": 25,
+      "total": 40,
+      "failed_ids": [
+        "g4-002",
+        "g4-004",
+        "g4-006",
+        "g4-008",
+        "g4-010",
+        "g4-012",
+        "g4-014",
+        "g4-016",
+        "g4-018",
+        "g4-020",
+        "g4-022",
+        "g4-024",
+        "g4-026",
+        "g4-028",
+        "g4-030"
+      ]
+    },
+    "5": {
+      "name": "Contradiction surfacing",
+      "passed": 10,
+      "total": 20,
+      "failed_ids": [
+        "g5-001",
+        "g5-002",
+        "g5-003",
+        "g5-004",
+        "g5-005",
+        "g5-006",
+        "g5-007",
+        "g5-008",
+        "g5-009",
+        "g5-010"
+      ]
+    },
+    "6": {
+      "name": "Abstention / unanswerable",
+      "passed": 30,
+      "total": 30,
+      "failed_ids": []
+    },
+    "7": {
+      "name": "People disambiguation",
+      "passed": 10,
+      "total": 20,
+      "failed_ids": [
+        "g7-011",
+        "g7-012",
+        "g7-013",
+        "g7-014",
+        "g7-015",
+        "g7-016",
+        "g7-017",
+        "g7-018",
+        "g7-019",
+        "g7-020"
+      ]
+    },
+    "8": {
+      "name": "Stories / episodic",
+      "passed": 13,
+      "total": 20,
+      "failed_ids": [
+        "g8-001",
+        "g8-002",
+        "g8-003",
+        "g8-004",
+        "g8-012",
+        "g8-018",
+        "g8-019"
+      ]
+    },
+    "9": {
+      "name": "Change of mind / preference",
+      "passed": 20,
+      "total": 20,
+      "failed_ids": []
+    },
+    "10": {
+      "name": "Forget that",
+      "passed": 16,
+      "total": 20,
+      "failed_ids": [
+        "g10-016",
+        "g10-017",
+        "g10-019",
+        "g10-020"
+      ]
+    },
+    "12": {
+      "name": "Regression / migration / backup-restore",
+      "passed": 30,
+      "total": 30,
+      "failed_ids": []
+    },
+    "13": {
+      "name": "Relationship stance",
+      "passed": 12,
+      "total": 15,
+      "failed_ids": [
+        "g13-007",
+        "g13-008",
+        "g13-014"
+      ]
+    },
+    "14": {
+      "name": "Situations",
+      "passed": 8,
+      "total": 15,
+      "failed_ids": [
+        "g14-002",
+        "g14-005",
+        "g14-006",
+        "g14-009",
+        "g14-011",
+        "g14-014",
+        "g14-015"
+      ]
+    }
+  },
+  "setup_warnings": {
+    "checks_affected": 78,
+    "total": 102
+  },
+  "skipped_legs": [
+    "8B local judge (open-ended answers only; no brain is loaded in the harness)",
+    "MiniLM cosine (no embedder passed \u2014 see module docstring)",
+    "no answer leg for this check"
+  ],
+  "gate": {
+    "verdict": "calibration",
+    "reasons": [
+      "no baseline to compare against \u2014 this run is the baseline"
+    ]
+  },
+  "note": "Corrected Step 0 baseline (V16 tree, after triage fixes to the harness/factory). 237/330 passed (71.82%), Recall@5 0.6536, MRR 0.539. Setup warnings: 78 checks / 102 warnings \u2014 the importance judge drops non-person facts (thing locations, bare event announcements). Known-gap failures as designed: g4 instead (15), g5 plain conflicts (10), g7 intro (5) + same-name (5), g10 leak probes (2)."
+}

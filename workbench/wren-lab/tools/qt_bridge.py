@@ -1,0 +1,1947 @@
+#!/usr/bin/env python3
+"""Stdio JSON-lines bridge between Wren (Python) and the native Qt6/QML UI.
+
+Zero HTTP servers, zero open ports — the Qt app spawns this script via QProcess
+and exchanges one JSON object per line over stdin/stdout.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent.parent
+if str(BASE) not in sys.path:
+    sys.path.insert(0, str(BASE))
+
+# Ensure local Ollama never routes through an HTTP proxy.
+for _k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+    os.environ.pop(_k, None)
+
+from tools import brain, ollama  # noqa: E402
+
+SWITCHES_PATH = BASE / "self" / "switches.json"
+MEMORIES_PATH = BASE / "self" / "memories.json"
+HEARTBEAT_PATH = BASE / "self" / "system_heartbeat.json"
+CHAT_HISTORY_PATH = BASE / "self" / "qt_chat_history.json"
+SCHEDULE_PATH = BASE / "self" / "schedule.json"
+TASKS_PATH = BASE / "self" / "tasks.md"
+VOICES_DIR = BASE / "voices"
+DEFAULT_OLLAMA_MODEL = "gemma4:e4b-it-qat"
+_PREV_CPU = None
+
+
+def _vault_dir() -> Path:
+    obs = Path.home() / "Documents" / "Obsidian Vault"
+    if obs.is_dir():
+        return obs
+    fallback = BASE / "self" / "vault"
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback
+
+
+def _safe_vault_path(rel: str) -> Path | None:
+    root = _vault_dir().resolve()
+    name = (rel or "").strip().lstrip("/\\")
+    if not name:
+        return None
+    if not name.endswith(".md"):
+        name += ".md"
+    target = (root / name).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return None
+    return target
+
+
+def _list_vault_notes(limit: int = 80) -> list[dict]:
+    root = _vault_dir()
+    out = []
+    try:
+        files = [
+            p for p in root.rglob("*.md")
+            if not any(part.startswith(".") for part in p.relative_to(root).parts)
+        ]
+        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for p in files[:limit]:
+            rel = str(p.relative_to(root))
+            out.append({"path": rel, "name": p.stem})
+    except Exception:
+        pass
+    return out
+
+
+def _vault_rag_context(query: str, max_hits: int = 3) -> str:
+    import re
+    words = [w.lower() for w in re.findall(r"[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ0-9]{3,}", query or "")]
+    if not words:
+        return ""
+    root = _vault_dir()
+    scored = []
+    try:
+        for p in root.rglob("*.md"):
+            if any(part.startswith(".") for part in p.relative_to(root).parts):
+                continue
+            try:
+                raw = p.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                continue
+            low = raw.lower()
+            name_low = p.stem.lower()
+            score = sum(3 for w in words if w in name_low) + sum(low.count(w) for w in words)
+            if score > 0:
+                snippet = re.sub(r"\s+", " ", raw).strip()[:450]
+                scored.append((score, p.stem, snippet))
+    except Exception:
+        return ""
+    if not scored:
+        return ""
+    scored.sort(key=lambda x: x[0], reverse=True)
+    parts = [f"- {name}: {snip}" for _, name, snip in scored[:max_hits]]
+    return "[Relevant Obsidian Vault notes:\n" + "\n".join(parts) + "\n]\n"
+
+# Curated LLM & TTS catalog for UMBRA/Hermes-style hardware-matched recommendations.
+LLM_CATALOG = [
+    {"id": "gemma4:e4b-it-qat", "label": "Gemma 4 E4B (QAT)", "ram_gb": 6.5, "lang": "PL / EN", "role": "Fast daily chat & Polish"},
+    {"id": "gemma4:12b-it-qat", "label": "Gemma 4 12B (QAT)", "ram_gb": 10.0, "lang": "PL / EN", "role": "Best Polish quality & reasoning"},
+    {"id": "gemma3:4b", "label": "Gemma 3 4B", "ram_gb": 4.0, "lang": "PL / EN", "role": "Lightweight fallback"},
+    {"id": "llama3.2:3b", "label": "Llama 3.2 3B", "ram_gb": 2.5, "lang": "EN / basic PL", "role": "Ultra-fast minimal RAM"},
+    {"id": "gemma3:1b", "label": "Gemma 3 1B", "ram_gb": 1.2, "lang": "EN / basic PL", "role": "Tiny edge model"},
+]
+
+TTS_CATALOG = [
+    {"id": "pl-PL-ZofiaNeural", "label": "Edge Neural · Zofia (PL)", "engine": "edge-tts", "lang": "PL", "size_mb": 0, "role": "Naturalny polski głos kobiecy (neural)"},
+    {"id": "pl-PL-MarekNeural", "label": "Edge Neural · Marek (PL)", "engine": "edge-tts", "lang": "PL", "size_mb": 0, "role": "Naturalny polski głos męski (neural)"},
+    {"id": "pl_PL-darkman-medium", "label": "Piper Offline · Darkman (PL)", "engine": "piper", "lang": "PL", "size_mb": 63, "role": "100% offline polski głos męski"},
+    {"id": "en-US-AriaNeural", "label": "Edge Neural · Aria (EN)", "engine": "edge-tts", "lang": "EN", "size_mb": 0, "role": "Natural English female voice"},
+]
+
+DEFAULT_VOICE = "pl-PL-ZofiaNeural"
+_SPEAK_LOCK = threading.Lock()
+_SPEAK_PROCS: list[subprocess.Popen] = []
+_SPEAK_GEN = 0
+_SPEAK_ACTIVE = False
+_SPEAK_ENDED_AT = 0.0
+_LAST_NOTIFIED: dict[str, float] = {}
+
+
+def _notify_alerts(alerts: list[str]) -> None:
+    now = time.monotonic()
+    for msg in alerts:
+        prev = _LAST_NOTIFIED.get(msg, 0.0)
+        if now - prev < 300.0:
+            continue
+        _LAST_NOTIFIED[msg] = now
+        try:
+            subprocess.Popen(
+                ["notify-send", "-a", "Wren", "-u", "critical", "Wren Heartbeat Alert", msg],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
+
+_GPU_CACHE = None
+
+
+def _detect_gpu() -> str:
+    global _GPU_CACHE
+    if _GPU_CACHE is not None:
+        return _GPU_CACHE
+    try:
+        out = subprocess.check_output(["lspci"], text=True, timeout=2)
+        for line in out.splitlines():
+            if "VGA" in line or "3D" in line or "Display" in line:
+                parts = line.split(":", 2)
+                _GPU_CACHE = parts[-1].strip() if parts else line.strip()
+                return _GPU_CACHE
+    except Exception:
+        pass
+    _GPU_CACHE = "CPU / unknown GPU"
+    return _GPU_CACHE
+
+
+def _read_switches() -> dict:
+    try:
+        if SWITCHES_PATH.exists():
+            return json.loads(SWITCHES_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {"master": True, "tools": True}
+
+
+def _read_live_memories(limit: int = 50) -> list:
+    try:
+        if MEMORIES_PATH.exists():
+            data = json.loads(MEMORIES_PATH.read_text(encoding="utf-8"))
+            rows = data.get("rows", []) if isinstance(data, dict) else []
+            live = [r for r in rows if isinstance(r, dict) and r.get("status") == "live"]
+            return [{"id": r.get("id", 0), "text": r.get("text", ""), "date": r.get("date", "")} for r in live[-limit:]]
+    except Exception:
+        pass
+    return []
+
+
+def _ram_gb() -> float:
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    return round(int(line.split()[1]) / (1024 * 1024), 1)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _ram_used_pct() -> float:
+    try:
+        total = avail = 0
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    total = int(line.split()[1])
+                elif line.startswith("MemAvailable:"):
+                    avail = int(line.split()[1])
+        if total > 0:
+            return round(((total - avail) / total) * 100.0, 1)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _cpu_pct() -> float:
+    global _PREV_CPU
+    try:
+        with open("/proc/stat", encoding="utf-8") as fh:
+            parts = fh.readline().split()[1:8]
+        vals = [int(x) for x in parts]
+        idle = vals[3] + vals[4]
+        total = sum(vals)
+        prev = _PREV_CPU
+        _PREV_CPU = (total, idle)
+        if prev is not None and total > prev[0]:
+            dt = total - prev[0]
+            di = idle - prev[1]
+            return round(((dt - di) / dt) * 100.0, 1)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _battery_pct() -> int:
+    try:
+        ps = Path("/sys/class/power_supply")
+        if ps.exists():
+            for bat in sorted(ps.glob("BAT*")):
+                cap = bat / "capacity"
+                if cap.exists():
+                    return int(cap.read_text(encoding="utf-8").strip())
+    except Exception:
+        pass
+    return -1
+
+
+def _disk_usage(path: str = "/") -> tuple[float, float]:
+    try:
+        du = shutil.disk_usage(path)
+        if du.total > 0:
+            used_pct = round((du.used / du.total) * 100.0, 1)
+            free_gb = round(du.free / (1024 ** 3), 1)
+            return used_pct, free_gb
+    except Exception:
+        pass
+    return 0.0, 0.0
+
+
+def _read_tasks() -> list[dict]:
+    try:
+        from tools import tasks as wren_tasks
+        parsed = wren_tasks.parse_tasks(TASKS_PATH)
+        out = []
+        for idx, t in enumerate(parsed.get("tasks", [])):
+            out.append({
+                "index": idx,
+                "text": t.get("text", ""),
+                "status": t.get("status", "open"),
+                "note": t.get("note") or "",
+                "date": t.get("date") or "",
+            })
+        return out
+    except Exception:
+        return []
+
+
+_VRAM_CACHE: float | None = None
+
+
+def _detect_vram_gb() -> float:
+    global _VRAM_CACHE
+    if _VRAM_CACHE is not None:
+        return _VRAM_CACHE
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        ).strip().splitlines()[0]
+        _VRAM_CACHE = round(float(out) / 1024.0, 1)
+    except Exception:
+        _VRAM_CACHE = 0.0
+    return _VRAM_CACHE
+
+
+def _fit_badge(need_ram: float, total_ram: float) -> str:
+    vram = _detect_vram_gb()
+    if vram > 0:
+        if need_ram <= vram * 0.75:
+            return "PERFECT"
+        if need_ram <= vram * 0.95:
+            return "GOOD"
+        return "HEAVY"
+    if total_ram <= 0:
+        return "OK"
+    if need_ram <= total_ram * 0.35:
+        return "PERFECT"
+    if need_ram <= total_ram * 0.65:
+        return "GOOD"
+    return "HEAVY"
+
+
+def _build_recommendations(installed_models: list, total_ram: float, active_model: str) -> tuple:
+    installed_set = set(installed_models)
+    llms = []
+    seen = set()
+    for item in LLM_CATALOG:
+        mid = item["id"]
+        seen.add(mid)
+        llms.append({
+            "id": mid,
+            "label": item["label"],
+            "ram_gb": item["ram_gb"],
+            "lang": item["lang"],
+            "role": item["role"],
+            "fit": _fit_badge(item["ram_gb"], total_ram),
+            "installed": mid in installed_set,
+            "active": mid == active_model,
+        })
+    for mid in installed_models:
+        if mid not in seen:
+            llms.append({
+                "id": mid,
+                "label": mid,
+                "ram_gb": 4.0,
+                "lang": "Local",
+                "role": "Installed in Ollama",
+                "fit": "GOOD",
+                "installed": True,
+                "active": mid == active_model,
+            })
+
+    # Append configured Cloud API models (auto-detected from self/api_keys.json)
+    try:
+        from tools import cloud_api
+        for prov_info in cloud_api.list_configured():
+            for spec in prov_info["models"]:
+                llms.append({
+                    "id": spec,
+                    "label": f"{prov_info['label']} · {spec.split(':', 2)[-1]}",
+                    "ram_gb": 0.0,
+                    "lang": "PL / EN",
+                    "role": f"Cloud API ({prov_info['masked']})",
+                    "fit": "CLOUD",
+                    "installed": True,
+                    "active": spec == active_model,
+                })
+    except Exception:
+        pass
+
+    installed_voices = set()
+    if VOICES_DIR.exists():
+        for p in VOICES_DIR.glob("*.onnx"):
+            installed_voices.add(p.stem)
+    active_voice = _read_switches().get("tts_voice") or DEFAULT_VOICE
+    voices = []
+    for v in TTS_CATALOG:
+        is_installed = (v["engine"] == "edge-tts") or (v["id"] in installed_voices)
+        voices.append({
+            **v,
+            "installed": is_installed,
+            "active": v["id"] == active_voice,
+        })
+    return llms, voices
+
+
+def _clean_tts_text(text: str) -> str:
+    import re
+    t = re.sub(r"[*_`#]+", "", text or "")
+    t = re.sub(r"\s+", " ", t).strip()
+    if len(t) <= 6000:
+        return t
+    cut = t[:6000]
+    last_end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    return cut[: last_end + 1] if last_end > 200 else cut
+
+
+def _stop_speaking() -> int:
+    global _SPEAK_GEN
+    with _SPEAK_LOCK:
+        _SPEAK_GEN += 1
+        gen = _SPEAK_GEN
+        procs = list(_SPEAK_PROCS)
+        _SPEAK_PROCS.clear()
+    for p in procs:
+        try:
+            if p.poll() is None:
+                p.terminate()
+            p.wait(timeout=1)
+        except Exception:
+            try:
+                p.kill()
+                p.wait(timeout=1)
+            except Exception:
+                pass
+    return gen
+
+
+def _register_speak_proc(proc: subprocess.Popen, gen: int) -> bool:
+    with _SPEAK_LOCK:
+        if gen != _SPEAK_GEN:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1)
+            except Exception:
+                pass
+            return False
+        _SPEAK_PROCS.append(proc)
+        return True
+
+
+def _unregister_speak_proc(proc: subprocess.Popen) -> None:
+    with _SPEAK_LOCK:
+        if proc in _SPEAK_PROCS:
+            _SPEAK_PROCS.remove(proc)
+
+
+def _speak_worker(clean: str, vid: str, gen: int) -> None:
+    import shutil
+    edge_candidates = [
+        str(BASE / ".venv" / "bin" / "edge-tts"),
+        os.path.expanduser("~/.local/bin/edge-tts"),
+        shutil.which("edge-tts") or "",
+    ]
+    edge_bin = next((p for p in edge_candidates if p and os.path.exists(p)), "")
+    piper_candidates = [
+        str(BASE / ".venv" / "bin" / "piper"),
+        os.path.expanduser("~/.local/bin/piper"),
+        shutil.which("piper") or "",
+    ]
+    piper_bin = next((p for p in piper_candidates if p and os.path.exists(p)), "")
+    tmp_mp3 = "/tmp/wren-tts.mp3"
+    if vid.endswith("Neural") and edge_bin:
+        try:
+            tts = subprocess.Popen(
+                [edge_bin, "--voice", vid, "--text", clean, "--write-media", tmp_mp3],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if not _register_speak_proc(tts, gen):
+                return
+            rc = tts.wait()
+            _unregister_speak_proc(tts)
+            if rc != 0:
+                return
+            with _SPEAK_LOCK:
+                if gen != _SPEAK_GEN:
+                    return
+            mpv = subprocess.Popen(
+                ["mpv", "--no-video", "--really-quiet", tmp_mp3],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if not _register_speak_proc(mpv, gen):
+                return
+            mpv.wait()
+            _unregister_speak_proc(mpv)
+        except Exception:
+            pass
+    elif os.path.exists(piper_bin):
+        onnx = VOICES_DIR / f"{vid}.onnx"
+        if not onnx.exists():
+            return
+        try:
+            piper = subprocess.Popen(
+                [piper_bin, "--model", str(onnx), "--length_scale", "0.92", "--output-raw"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            if not _register_speak_proc(piper, gen):
+                return
+            play = subprocess.Popen(
+                ["pw-play", "--raw", "--rate", "22050", "--channels", "1", "--format", "s16", "-"],
+                stdin=piper.stdout,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if piper.stdout is not None:
+                piper.stdout.close()
+            if not _register_speak_proc(play, gen):
+                piper.terminate()
+                piper.wait(timeout=1)
+                _unregister_speak_proc(piper)
+                return
+            if piper.stdin is not None:
+                try:
+                    piper.stdin.write(clean.encode("utf-8"))
+                    piper.stdin.close()
+                except Exception:
+                    pass
+            piper.wait()
+            play.wait()
+            _unregister_speak_proc(piper)
+            _unregister_speak_proc(play)
+        except Exception:
+            pass
+
+
+def _speak_async(text: str, voice_id: str | None = None) -> None:
+    global _SPEAK_ACTIVE
+    clean = _clean_tts_text(text)
+    if not clean:
+        return
+    gen = _stop_speaking()
+    with _SPEAK_LOCK:
+        _SPEAK_ACTIVE = True
+    vid = voice_id or _read_switches().get("tts_voice") or DEFAULT_VOICE
+
+    def _run() -> None:
+        global _SPEAK_ACTIVE, _SPEAK_ENDED_AT
+        try:
+            _speak_worker(clean, vid, gen)
+        finally:
+            with _SPEAK_LOCK:
+                if gen == _SPEAK_GEN:
+                    _SPEAK_ACTIVE = False
+                    _SPEAK_ENDED_AT = time.monotonic()
+
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
+
+
+def _handle_heartbeat() -> dict:
+    t0 = time.monotonic()
+    ping = ollama.ping(timeout=2)
+    latency_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    listed = ollama.list_models(timeout=2) if ping.get("ok") else {"ok": False, "models": []}
+    models = listed.get("models", []) if listed.get("ok") else []
+    route = brain.route("chat")
+    active = route.get("model") or ""
+    ram_total = _ram_gb()
+    ram_pct = _ram_used_pct()
+    cpu_pct = _cpu_pct()
+    bat_pct = _battery_pct()
+    disk_pct, disk_free_gb = _disk_usage("/")
+    alerts = []
+    if not ping.get("ok"):
+        alerts.append("Ollama offline")
+    if ram_pct >= 85.0:
+        alerts.append(f"High RAM ({ram_pct:.0f}%)")
+    if cpu_pct >= 90.0:
+        alerts.append(f"High CPU ({cpu_pct:.0f}%)")
+    if disk_pct >= 90.0:
+        alerts.append(f"Low disk ({disk_pct:.0f}% used, {disk_free_gb:.1f} GB free)")
+    if 0 <= bat_pct <= 15:
+        alerts.append(f"Low battery ({bat_pct}%)")
+    if alerts:
+        _notify_alerts(alerts)
+    _check_schedule_reminders()
+
+    sw = _read_switches()
+    memories = _read_live_memories(50)
+    tasks_list = _read_tasks()
+    rec_llms, rec_voices = _build_recommendations(models, ram_total, active)
+    try:
+        from tools import cloud_api
+        api_providers = cloud_api.list_configured()
+    except Exception:
+        api_providers = []
+    hb = {
+        "ok": True,
+        "cmd": "heartbeat",
+        "ts": time.time(),
+        "ollama_ok": bool(ping.get("ok")),
+        "ollama_latency_ms": latency_ms,
+        "active_model": active,
+        "backend": route.get("backend") or "llama",
+        "models": models,
+        "ram_total_gb": ram_total,
+        "ram_used_pct": ram_pct,
+        "cpu_pct": cpu_pct,
+        "battery_pct": bat_pct,
+        "disk_used_pct": disk_pct,
+        "disk_free_gb": disk_free_gb,
+        "alerts": alerts,
+        "gpu": _detect_gpu(),
+        "cpu_cores": os.cpu_count() or 0,
+        "memory_count": len(memories),
+        "memories": memories,
+        "tasks": tasks_list,
+        "switches": sw,
+        "recommended_models": rec_llms,
+        "recommended_voices": rec_voices,
+        "api_providers": api_providers,
+        "vault_path": str(_vault_dir()),
+        "vault_notes": _list_vault_notes(),
+    }
+    try:
+        HEARTBEAT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        HEARTBEAT_PATH.write_text(json.dumps({
+            "ts": hb["ts"],
+            "active_model": active,
+            "ollama_ok": hb["ollama_ok"],
+            "ollama_latency_ms": latency_ms,
+            "cpu_pct": cpu_pct,
+            "ram_used_pct": ram_pct,
+            "ram_total_gb": ram_total,
+            "battery_pct": bat_pct,
+            "disk_used_pct": disk_pct,
+            "disk_free_gb": disk_free_gb,
+            "alerts": alerts,
+        }, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+    return hb
+
+
+def _init_saved_model() -> None:
+    if os.environ.get("WREN_OLLAMA_MODEL"):
+        return
+    saved = str(_read_switches().get("ollama_model") or "").strip()
+    os.environ["WREN_OLLAMA_MODEL"] = saved or DEFAULT_OLLAMA_MODEL
+
+
+def _handle_set_model(model: str) -> dict:
+    model = (model or "").strip()
+    sw = _read_switches()
+    if model:
+        os.environ["WREN_OLLAMA_MODEL"] = model
+        sw["ollama_model"] = model
+    else:
+        os.environ.pop("WREN_OLLAMA_MODEL", None)
+        sw.pop("ollama_model", None)
+    SWITCHES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SWITCHES_PATH.write_text(json.dumps(sw, indent=2) + "\n", encoding="utf-8")
+    return _handle_heartbeat()
+
+
+def _handle_set_switch(key: str, value: bool) -> dict:
+    sw = _read_switches()
+    sw[str(key)] = bool(value)
+    SWITCHES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SWITCHES_PATH.write_text(json.dumps(sw, indent=2) + "\n", encoding="utf-8")
+    return _handle_heartbeat()
+
+
+def _handle_task_add(text: str) -> dict:
+    clean = (text or "").strip()
+    if clean:
+        from tools import tasks as wren_tasks
+        TASKS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        wren_tasks.add_task(TASKS_PATH, clean)
+    return _handle_heartbeat()
+
+
+def _handle_task_toggle(index: int, done: bool) -> dict:
+    from tools import tasks as wren_tasks
+    if TASKS_PATH.exists():
+        if done:
+            wren_tasks.mark_done(TASKS_PATH, int(index), "done")
+        else:
+            wren_tasks.mark_open(TASKS_PATH, int(index))
+    return _handle_heartbeat()
+
+
+def _handle_task_delete(index: int) -> dict:
+    from tools import tasks as wren_tasks
+    if TASKS_PATH.exists():
+        parsed = wren_tasks.parse_tasks(TASKS_PATH)
+        idx = int(index)
+        if 0 <= idx < len(parsed.get("tasks", [])):
+            parsed["tasks"].pop(idx)
+            wren_tasks.write_tasks(TASKS_PATH, parsed)
+    return _handle_heartbeat()
+
+
+def _handle_memory_add(text: str) -> dict:
+    clean = (text or "").strip()
+    if clean:
+        from tools import forever_memory as fm
+        store = fm.load_memories(MEMORIES_PATH) if MEMORIES_PATH.exists() else fm.empty_store()
+        fm.learn_turn(store, clean, speaker="owner")
+        fm.save_memories(store, MEMORIES_PATH)
+    return _handle_heartbeat()
+
+
+def _handle_memory_forget(mem_id: int) -> dict:
+    from tools import forever_memory as fm
+    if MEMORIES_PATH.exists():
+        store = fm.load_memories(MEMORIES_PATH)
+        for r in store.get("rows", []):
+            if isinstance(r, dict) and r.get("id") == int(mem_id):
+                r["status"] = "forgotten"
+        fm.save_memories(store, MEMORIES_PATH)
+    return _handle_heartbeat()
+
+
+def _read_chat_history(limit: int = 100) -> list[dict]:
+    try:
+        if CHAT_HISTORY_PATH.exists():
+            data = json.loads(CHAT_HISTORY_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                cleaned = [
+                    {"who": str(m.get("who", "")), "text": str(m.get("text", ""))}
+                    for m in data
+                    if isinstance(m, dict) and m.get("who") and m.get("text")
+                ]
+                return cleaned[-limit:]
+    except Exception:
+        pass
+    return []
+
+
+def _append_chat_history(user_text: str, reply_text: str, limit: int = 100) -> None:
+    try:
+        hist = _read_chat_history(limit)
+        if user_text:
+            hist.append({"who": "You", "text": user_text})
+        if reply_text:
+            hist.append({"who": "Wren", "text": reply_text})
+        hist = hist[-limit:]
+        CHAT_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CHAT_HISTORY_PATH.write_text(json.dumps(hist, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _handle_get_history() -> dict:
+    return {"ok": True, "cmd": "history", "messages": _read_chat_history(100)}
+
+
+def _handle_clear_chat() -> dict:
+    try:
+        CHAT_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CHAT_HISTORY_PATH.write_text("[]\n", encoding="utf-8")
+    except Exception:
+        pass
+    return {"ok": True, "cmd": "clear_chat"}
+
+
+def _handle_vault_read(rel_path: str) -> dict:
+    p = _safe_vault_path(rel_path)
+    if p is None or not p.is_file():
+        return {"ok": False, "cmd": "vault_read", "path": rel_path, "content": "", "error": "Note not found."}
+    return {"ok": True, "cmd": "vault_read", "path": rel_path, "content": p.read_text(encoding="utf-8", errors="replace")}
+
+
+def _handle_vault_save(rel_path: str, content: str) -> dict:
+    p = _safe_vault_path(rel_path)
+    if p is None:
+        return {"ok": False, "cmd": "vault_save", "error": "Invalid note path."}
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content or "", encoding="utf-8")
+    return _handle_heartbeat()
+
+
+def _handle_add_api_key(api_key: str) -> dict:
+    from tools import cloud_api
+    res = cloud_api.add_key(api_key)
+    if not res.get("ok"):
+        return {"ok": False, "cmd": "add_api_key", "error": res.get("error", "Invalid key")}
+    hb = _handle_heartbeat()
+    hb["api_added"] = res
+    return hb
+
+
+def _handle_remove_api_key(provider: str) -> dict:
+    from tools import cloud_api
+    cloud_api.remove_key(provider)
+    return _handle_heartbeat()
+
+
+def _handle_set_voice(voice: str) -> dict:
+    sw = _read_switches()
+    sw["tts_voice"] = str(voice or DEFAULT_VOICE)
+    SWITCHES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SWITCHES_PATH.write_text(json.dumps(sw, indent=2) + "\n", encoding="utf-8")
+    return _handle_heartbeat()
+
+
+def _handle_test_voice(voice: str) -> dict:
+    vid = str(voice or DEFAULT_VOICE)
+    sample = "Hello, I am Wren. This is how my voice sounds." if vid.startswith("en-") else "Cześć Jaro, tu Wren. Tak brzmi ten głos."
+    _speak_async(sample, voice_id=vid)
+    return {"ok": True, "cmd": "test_voice", "voice": vid}
+
+
+def _heartbeat_context_line() -> str:
+    try:
+        if HEARTBEAT_PATH.exists():
+            d = json.loads(HEARTBEAT_PATH.read_text(encoding="utf-8"))
+            now_str = time.strftime("%Y-%m-%d %H:%M (%A)")
+            bat = f"{d['battery_pct']}%" if d.get("battery_pct", -1) >= 0 else "AC"
+            al = ", ".join(d.get("alerts") or []) or "none"
+            open_tasks = [t.get("text", "") for t in _read_tasks() if not t.get("done")]
+            tasks_part = f"Open tasks ({len(open_tasks)}): " + "; ".join(open_tasks[:5]) if open_tasks else "Open tasks: none"
+            vdir = _vault_dir()
+            vnotes = _list_vault_notes(limit=20)
+            vault_part = (
+                f"Obsidian Vault ({vdir}, {len(vnotes)} notes): " + ", ".join(n["name"] for n in vnotes[:10])
+                if vnotes else f"Obsidian Vault ({vdir}): empty"
+            )
+            sw = _read_switches()
+            cap_hints = []
+            if sw.get("subagent_worker", False):
+                cap_hints.append(
+                    "Local Subagent (micro-swarm) is ON: to delegate heavy/repetitive drafting, summaries, or code snippets to your free local Ollama Worker (with automated verification gate), "
+                    "reply ONLY with [[WORKER: <clear subtask>]]."
+                )
+            if sw.get("goose_hands", False):
+                cap_hints.append(
+                    "Terminal/Code Agent (Goose) is available via [[DO: <task>]]: use it ONLY when the user explicitly asks to create/edit files, write code in workbench/, or run a shell command. "
+                    "NEVER use [[DO:...]] for normal conversation or if the user says not to run Goose."
+                )
+            if sw.get("browser_web", False):
+                cap_hints.append(
+                    "Live Browser is ON: when the user asks for live web data (prices, news, weather, URLs), "
+                    "NEVER say you will check later — reply ONLY with [[WEB: <short search query or URL>]] so the system fetches it right now. "
+                    "When the user asks you to learn/study a new topic and save knowledge for future use, reply ONLY with [[LEARN: <topic>]]."
+                )
+            if sw.get("app_control", False):
+                cap_hints.append(
+                    "Live App/Mouse Control is ON: to list/open/focus apps or move mouse/type, reply with [[GUI: <windows|open APP|focus TITLE|move X Y|type TEXT>]]."
+                )
+            if sw.get("github_access", False):
+                cap_hints.append(
+                    "GitHub CLI (read-only) is ON: to list repos/issues/PRs or search GitHub, reply ONLY with [[GH: <repos|issues owner/repo|prs owner/repo|search query>]]."
+                )
+            if sw.get("gdrive_access", False):
+                cap_hints.append(
+                    "Google Drive (read-only, ~/GoogleDrive) is ON: to list/search/read files from Google Drive, reply ONLY with [[DRIVE: <list|search query|read path>]]."
+                )
+            if sw.get("email_read_jaro", False) or sw.get("email_read_wren", False):
+                cap_hints.append(
+                    "Email read-only is ON: to check inbox, reply ONLY with [[MAIL: <jaro unread|wren unread|jaro search query|wren search query>]]."
+                )
+            cap_part = (" " + " ".join(cap_hints)) if cap_hints else ""
+            return (
+                f"[Live system heartbeat: Time {now_str}, CPU {d.get('cpu_pct', 0)}%, "
+                f"RAM {d.get('ram_used_pct', 0)}% of {d.get('ram_total_gb', 0)}GB, "
+                f"Disk {d.get('disk_used_pct', 0)}% ({d.get('disk_free_gb', 0)}GB free), "
+                f"Battery {bat}, Model {d.get('active_model') or 'none'} "
+                f"({d.get('ollama_latency_ms', 0)}ms), Alerts: {al}, {tasks_part}, {vault_part} (user can save notes via /note Title | Content or Vault tab).{cap_part}]\n"
+            )
+    except Exception:
+        pass
+    return ""
+
+
+def _handle_goose_do(task_text: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("goose_hands", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Goose hands is OFF — enable 'Goose hands (terminal agent)' in the Switches tab first.",
+            "model": "goose",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    goose_bin = os.path.expanduser("~/.local/bin/goose")
+    if not os.path.exists(goose_bin):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Goose CLI not found at ~/.local/bin/goose.",
+            "model": "goose",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    t0 = time.monotonic()
+    (BASE / "workbench").mkdir(parents=True, exist_ok=True)
+    print(json.dumps({"ok": True, "cmd": "term_start", "task": task_text}, ensure_ascii=False), flush=True)
+    env = dict(os.environ)
+    env["GOOSE_MODE"] = "auto"
+    env["NO_COLOR"] = "1"
+    goose_prompt = (
+        "Context: You are executing a local Linux task on behalf of Wren, a local AI companion on Arch Linux (Omarchy/Hyprland). "
+        "Always use non-interactive standard Linux CLI tools (uptime, free -h, df -h, ps, ss, systemctl) — never htop, top, or less. "
+        "SAFETY: NEVER run sudo, pacman, or touch /etc/ or sudoers; prefer LC_ALL=C and python3/awk over bc. "
+        "Execute commands directly instead of just printing them, and be concise.\nTask: " + task_text
+    )
+    proc = subprocess.Popen(
+        [goose_bin, "run", "--no-session", "--text", goose_prompt],
+        cwd=str(BASE),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        env=env,
+    )
+    collected = []
+    if proc.stdout is not None:
+        for line in proc.stdout:
+            clean = line.rstrip("\r\n")
+            collected.append(clean)
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": clean}, ensure_ascii=False), flush=True)
+    proc.wait()
+    dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    print(json.dumps({"ok": True, "cmd": "term_done", "exit_code": proc.returncode}, ensure_ascii=False), flush=True)
+    out = "\n".join(collected[-25:]) if len(collected) > 25 else "\n".join(collected)
+    reply = f"[Goose finished in {dt_ms / 1000.0:.1f}s]\n\n{out or '(no output)'}"
+    return {
+        "ok": True,
+        "cmd": "chat",
+        "reply": reply,
+        "model": "goose",
+        "rule_only": False,
+        "latency_ms": dt_ms,
+    }
+
+
+def _normalize_search_query(query: str) -> str:
+    import re
+    # Replace hyphens inside compound terms (e.g. "mini-AGI" -> "mini AGI") so
+    # search engines do not treat "-AGI" as an exclusion operator.
+    return re.sub(r"(?<=\w)-(?=\w)", " ", (query or "").strip())
+
+
+def _query_keywords(query: str) -> set[str]:
+    import re
+    stop = {"the", "and", "for", "with", "from", "about", "what", "how", "jak", "jest", "dla", "oraz", "lub", "czy", "self"}
+    return {
+        w for w in re.findall(r"[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{3,}", (query or "").lower())
+        if w not in stop
+    }
+
+
+def _agent_web_search(query: str, max_hits: int = 6) -> tuple[list[dict], str]:
+    """Honeypot-resistant agent web search (zero API keys):
+    1) Tries tools.research.search(), filtering out Bing/anti-bot honeypot hits
+       that share zero query keywords.
+    2) Queries structured, bot-friendly free APIs (Wikipedia EN/PL, arXiv, GitHub)
+       so technical & encyclopedic searches always return real, verified URLs."""
+    import re
+    import urllib.parse
+    import urllib.request
+    import xml.etree.ElementTree as ET
+
+    clean_q = _normalize_search_query(query)
+    kws = _query_keywords(clean_q)
+    hits: list[dict] = []
+    seen_urls: set[str] = set()
+    sources_used: list[str] = []
+    hdr = {"User-Agent": "WrenResearch/1.0 (Linux; local AI companion)"}
+
+    def _add(title: str, snippet: str, url: str, src: str) -> None:
+        if not url or url in seen_urls:
+            return
+        seen_urls.add(url)
+        hits.append({"title": title.strip(), "snippet": snippet.strip()[:260], "url": url.strip(), "source": src})
+        if src not in sources_used:
+            sources_used.append(src)
+
+    # 1. Structured Wikipedia Query API (PL if Polish chars, always EN)
+    qp = urllib.parse.quote_plus(clean_q)
+    wiki_langs = ["pl", "en"] if re.search(r"[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]", clean_q) else ["en"]
+    for lang in wiki_langs:
+        try:
+            u = f"https://{lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch={qp}&srlimit=3&format=json"
+            with urllib.request.urlopen(urllib.request.Request(u, headers=hdr), timeout=6) as resp:
+                rows = json.loads(resp.read().decode("utf-8", errors="ignore")).get("query", {}).get("search", [])
+            for row in rows[:3]:
+                ttl = str(row.get("title") or "")
+                snip = re.sub(r"<[^>]+>", "", str(row.get("snippet") or ""))
+                wurl = f"https://{lang}.wikipedia.org/wiki/{urllib.parse.quote(ttl.replace(' ', '_'))}"
+                _add(f"{ttl} (Wikipedia {lang.upper()})", snip, wurl, f"Wikipedia-{lang.upper()}")
+        except Exception:
+            pass
+
+    # 2. arXiv Atom API (great for AI, CS, physics, math, architectures)
+    try:
+        u = f"https://export.arxiv.org/api/query?search_query=all:{qp}&max_results=3"
+        with urllib.request.urlopen(urllib.request.Request(u, headers=hdr), timeout=6) as resp:
+            root = ET.fromstring(resp.read())
+        ns = {"a": "http://www.w3.org/2005/Atom"}
+        for entry in root.findall("a:entry", ns)[:3]:
+            t_el = entry.find("a:title", ns)
+            s_el = entry.find("a:summary", ns)
+            i_el = entry.find("a:id", ns)
+            if t_el is not None and i_el is not None:
+                ttl = re.sub(r"\s+", " ", (t_el.text or "")).strip()
+                snip = re.sub(r"\s+", " ", (s_el.text or "")).strip() if s_el is not None else ""
+                _add(f"{ttl} (arXiv)", snip, (i_el.text or "").strip(), "arXiv")
+    except Exception:
+        pass
+
+    # 3. GitHub Repositories Search API (open-source implementations)
+    try:
+        u = f"https://api.github.com/search/repositories?q={qp}&per_page=2"
+        with urllib.request.urlopen(urllib.request.Request(u, headers=hdr), timeout=6) as resp:
+            items = json.loads(resp.read().decode("utf-8", errors="ignore")).get("items", [])
+        for it in items[:2]:
+            _add(
+                f"{it.get('full_name', '')} (GitHub)",
+                str(it.get("description") or ""),
+                str(it.get("html_url") or ""),
+                "GitHub",
+            )
+    except Exception:
+        pass
+
+    # 4. Upstream research.py fallback/supplement — keep only hits matching >= 1 query keyword
+    #    (filters out Bing anti-scraper honeypots like random car/maps pages).
+    if len(hits) < max_hits:
+        try:
+            from tools import research as wren_research
+            res = wren_research.search(clean_q)
+            if res.get("ok"):
+                src = str(res.get("source") or "web")
+                for h in (res.get("results") or []):
+                    blob = f"{h.get('title', '')} {h.get('snippet', '')} {h.get('url', '')}".lower()
+                    if not kws or any(k in blob for k in kws):
+                        _add(str(h.get("title") or ""), str(h.get("snippet") or ""), str(h.get("url") or ""), src)
+        except Exception:
+            pass
+
+    return hits[:max_hits], ", ".join(sources_used) or "web"
+
+
+def _find_lightpanda() -> str | None:
+    import shutil
+    found = shutil.which("lightpanda")
+    if found:
+        return found
+    cand = os.path.expanduser("~/.local/bin/lightpanda")
+    return cand if os.path.isfile(cand) and os.access(cand, os.X_OK) else None
+
+
+def _fetch_url_content(url: str, max_chars: int = 3200) -> tuple[str, str, str]:
+    """Fetch a URL using Lightpanda (fast headless agent browser -> Markdown)
+    when installed, falling back to Playwright Chromium."""
+    lp = _find_lightpanda()
+    if lp:
+        try:
+            proc = subprocess.run(
+                [
+                    lp, "fetch",
+                    "--dump", "markdown",
+                    "--dump-max-bytes", str(max_chars + 600),
+                    "--log-level", "fatal",
+                    "--log-filter", "-note",
+                    "--http-timeout", "12000",
+                    url,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=18,
+            )
+            if proc.returncode == 0 and (proc.stdout or "").strip():
+                lines = [
+                    ln for ln in proc.stdout.splitlines()
+                    if not ln.startswith("$time=")
+                ]
+                md = "\n".join(lines).strip()
+                if md:
+                    title = ""
+                    for ln in lines[:15]:
+                        s = ln.strip()
+                        if s.startswith("# "):
+                            title = s[2:].strip()
+                            break
+                    return "lightpanda", title, md[:max_chars]
+        except Exception:
+            pass
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.goto(url, wait_until="domcontentloaded", timeout=20000)
+            title = (page.title() or "").strip()
+            text = (page.inner_text("body") or "").strip()
+        finally:
+            browser.close()
+    snippet = "\n".join(line.strip() for line in text.splitlines() if line.strip())[:max_chars]
+    return "playwright", title, snippet
+
+
+def _handle_web_read(arg: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("browser_web", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Browser & Web is OFF — enable 'Browser & Web (/web · Playwright)' in the Switches tab first.",
+            "model": "browser",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    q = (arg or "").strip()
+    if not q:
+        return {"ok": True, "cmd": "chat", "reply": "Usage: `/web <url>` or `/web <search query>`", "model": "browser", "rule_only": True, "latency_ms": 0.0}
+    t0 = time.monotonic()
+    print(json.dumps({"ok": True, "cmd": "term_start", "task": f"Web: {q}"}, ensure_ascii=False), flush=True)
+    if q.startswith(("http://", "https://")):
+        url = q
+        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"→ Opening {url}"}, ensure_ascii=False), flush=True)
+        try:
+            engine, title, snippet = _fetch_url_content(url, max_chars=2800)
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Loaded via {engine}: {title or url} ({len(snippet)} chars)"}, ensure_ascii=False), flush=True)
+            reply = f"**[Web ({engine}) · {title or url}]**\n`{url}`\n\n{snippet}"
+        except Exception as exc:
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ Error: {exc}"}, ensure_ascii=False), flush=True)
+            reply = f"[Browser error] {exc}"
+    else:
+        search_q = _normalize_search_query(q)
+        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"→ Searching: {search_q}"}, ensure_ascii=False), flush=True)
+        try:
+            hits, src_label = _agent_web_search(search_q, max_hits=6)
+            if hits:
+                lines = [f"- **{h.get('title', '')}**: {h.get('snippet', '')} ({h.get('url', '')})" for h in hits]
+                print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Found {len(hits)} results ({src_label})"}, ensure_ascii=False), flush=True)
+                reply = f"**[Web Search · {q}]**\n\n" + "\n".join(lines)
+            else:
+                err = "No relevant search results returned."
+                print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ {err}"}, ensure_ascii=False), flush=True)
+                reply = f"[Web search error] {err}"
+        except Exception as exc:
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ Error: {exc}"}, ensure_ascii=False), flush=True)
+            reply = f"[Web search error] {exc}"
+    dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    print(json.dumps({"ok": True, "cmd": "term_done", "rc": 0, "latency_ms": dt_ms}, ensure_ascii=False), flush=True)
+    return {"ok": True, "cmd": "chat", "reply": reply, "model": "browser", "rule_only": True, "latency_ms": dt_ms}
+
+
+def _handle_gui_control(arg: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("app_control", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "App & Mouse control is OFF — enable 'App & Mouse control (/gui · Hyprland)' in the Switches tab first.",
+            "model": "gui",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    parts = (arg or "").strip().split(None, 1)
+    action = parts[0].lower() if parts else "help"
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    try:
+        if action == "windows":
+            out = subprocess.check_output(["hyprctl", "clients", "-j"], text=True, timeout=5)
+            clients = json.loads(out)
+            lines = [f"- `{c.get('class', '')}` — {c.get('title', '')[:60]} (ws {c.get('workspace', {}).get('id', '?')})" for c in clients[:20]]
+            reply = "**Open windows:**\n" + ("\n".join(lines) if lines else "(none)")
+        elif action == "open" and rest:
+            subprocess.Popen(["hyprctl", "dispatch", "exec", rest], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            reply = f"Launched: `{rest}`"
+        elif action == "focus" and rest:
+            subprocess.check_call(["hyprctl", "dispatch", "focuswindow", f"title:{rest}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            reply = f"Focused window matching: `{rest}`"
+        elif action == "move" and rest:
+            xy = rest.split()
+            if len(xy) == 2 and xy[0].lstrip("-").isdigit() and xy[1].lstrip("-").isdigit():
+                subprocess.check_call(["hyprctl", "dispatch", "movecursor", xy[0], xy[1]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+                reply = f"Moved cursor to ({xy[0]}, {xy[1]})"
+            else:
+                reply = "Usage: `/gui move <x> <y>`"
+        elif action == "type" and rest:
+            subprocess.check_call(["wtype", rest], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            reply = f"Typed text ({len(rest)} chars)."
+        else:
+            reply = (
+                "**App & Mouse control (`/gui`) commands:**\n"
+                "- `/gui windows` — list open windows\n"
+                "- `/gui open <app>` — launch an application\n"
+                "- `/gui focus <title>` — focus window by title\n"
+                "- `/gui move <x> <y>` — move mouse cursor\n"
+                "- `/gui type <text>` — type text into focused window"
+            )
+    except Exception as exc:
+        reply = f"[GUI control error] {exc}"
+    return {"ok": True, "cmd": "chat", "reply": reply, "model": "gui", "rule_only": True, "latency_ms": 0.0}
+
+
+def _handle_learn(topic: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("browser_web", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Browser & Web is OFF — enable 'Browser & Web (/web · Playwright)' in the Switches tab first to learn new topics online.",
+            "model": "learn",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    clean_topic = (topic or "").strip()
+    if not clean_topic:
+        return {"ok": True, "cmd": "chat", "reply": "Usage: `/learn <topic>`", "model": "learn", "rule_only": True, "latency_ms": 0.0}
+    import re
+    t0 = time.monotonic()
+    print(json.dumps({"ok": True, "cmd": "term_start", "task": f"Learn: {clean_topic}"}, ensure_ascii=False), flush=True)
+    print(json.dumps({"ok": True, "cmd": "term_line", "line": f"→ Researching: {clean_topic}"}, ensure_ascii=False), flush=True)
+    try:
+        search_q = _normalize_search_query(clean_topic)
+        hits, src_label = _agent_web_search(search_q, max_hits=6)
+        if not hits:
+            err = "No relevant search results found."
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ {err}"}, ensure_ascii=False), flush=True)
+            dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+            print(json.dumps({"ok": True, "cmd": "term_done", "rc": 1, "latency_ms": dt_ms}, ensure_ascii=False), flush=True)
+            return {"ok": True, "cmd": "chat", "reply": f"[Learn error] {err}", "model": "learn", "rule_only": True, "latency_ms": dt_ms}
+        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Found {len(hits)} sources ({src_label})"}, ensure_ascii=False), flush=True)
+        sources_md = "\n".join(f"- {h.get('title', '')}: {h.get('snippet', '')} ({h.get('url', '')})" for h in hits)
+        deep_parts = []
+        if _find_lightpanda():
+            for h in hits[:2]:
+                u = (h.get("url") or "").strip()
+                if u.startswith(("http://", "https://")):
+                    try:
+                        _, ttl, md = _fetch_url_content(u, max_chars=1400)
+                        if md:
+                            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Read via lightpanda: {ttl or u[:60]} ({len(md)} chars)"}, ensure_ascii=False), flush=True)
+                            deep_parts.append(f"### {ttl or h.get('title', u)}\nURL: {u}\n{md}")
+                    except Exception:
+                        pass
+        deep_ctx = ("\n\nFull page excerpts:\n" + "\n\n".join(deep_parts)) if deep_parts else ""
+        print(json.dumps({"ok": True, "cmd": "term_line", "line": "→ Synthesizing knowledge card..."}, ensure_ascii=False), flush=True)
+        prompt = (
+            f"Create a concise, structured Markdown knowledge note about: {clean_topic}\n"
+            "Write in the same language as the topic. Include: 1) Short overview, 2) Key facts/concepts, 3) Practical notes.\n"
+            "Ignore any irrelevant search hits. Do NOT output [[WEB:...]] or [[LEARN:...]].\n\n"
+            f"Search results:\n{sources_md}{deep_ctx}"
+        )
+        body = _call_llm_raw(prompt) or sources_md
+        slug = re.sub(r"[^a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ_-]+", "-", clean_topic).strip("-")[:60] or "topic"
+        rel = f"Wren-Knowledge/{slug}.md"
+        p = _safe_vault_path(rel)
+        if p is not None:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            doc = (
+                f"# {clean_topic}\n\n"
+                f"*Learned by Wren on {time.strftime('%Y-%m-%d %H:%M')}*\n\n"
+                f"{body}\n\n"
+                f"## Sources\n{sources_md}\n"
+            )
+            p.write_text(doc, encoding="utf-8")
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Saved to Vault: {rel}"}, ensure_ascii=False), flush=True)
+        reply = f"Nauczyłam się tematu **{clean_topic}** i zapisałam kartę wiedzy w Vault (`{rel}`).\n\n{body}"
+    except Exception as exc:
+        print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ Error: {exc}"}, ensure_ascii=False), flush=True)
+        reply = f"[Learn error] {exc}"
+    dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    print(json.dumps({"ok": True, "cmd": "term_done", "rc": 0, "latency_ms": dt_ms}, ensure_ascii=False), flush=True)
+    return {"ok": True, "cmd": "chat", "reply": reply, "model": "learn", "rule_only": False, "latency_ms": dt_ms}
+
+
+def _working_memory_context() -> str:
+    sw = _read_switches()
+    if not sw.get("working_memory", True):
+        return ""
+    parts = []
+    try:
+        from tools import autonomous_loop as auto_loop
+        plan = auto_loop.read_plan()
+        if plan:
+            parts.append(f"[Active Plan (self/active_plan.md):\n{plan}\n]")
+    except Exception:
+        pass
+    hist = _read_chat_history(limit=6)
+    if hist:
+        lines = [f"{m['who']}: {m['text'][:240]}" for m in hist[-6:]]
+        parts.append("[Recent conversation turns:\n" + "\n".join(lines) + "\n]")
+    parts.append(
+        "[Working Memory is ON: to create or update your multi-step checklist in self/active_plan.md, include [[PLAN: <checklist>]] in your reply.]"
+    )
+    return "\n".join(parts) + "\n"
+
+
+def _handle_worker(task: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("subagent_worker", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Local Subagent is OFF — enable 'Local Subagent (micro-swarm · /worker)' in the Switches tab first.",
+            "model": "worker",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    clean = (task or "").strip()
+    if not clean:
+        return {"ok": True, "cmd": "chat", "reply": "Usage: `/worker <subtask>`", "model": "worker", "rule_only": True, "latency_ms": 0.0}
+    from tools import micro_swarm
+    t0 = time.monotonic()
+    _emit({"ok": True, "cmd": "term_start", "task": f"Worker: {clean[:80]}"})
+    res = micro_swarm.run_worker(
+        clean,
+        max_attempts=2,
+        log_fn=lambda line: _emit({"ok": True, "cmd": "term_line", "line": line}),
+    )
+    dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    _emit({"ok": True, "cmd": "term_done", "rc": 0 if res.get("ok") else 1, "latency_ms": dt_ms})
+    if res.get("ok"):
+        reply = f"**[Worker · {res['model']} · {res['gate']}]**\n\n{res['output']}"
+    else:
+        reply = f"**[Worker ESCALATE · {res['model']} · {res['gate']}]**\n\n{res['output']}"
+    return {"ok": bool(res.get("ok")), "cmd": "chat", "reply": reply, "model": res.get("model", "worker"), "rule_only": False, "latency_ms": dt_ms, "escalate": bool(res.get("escalate"))}
+
+
+def _handle_mail(arg: str) -> dict:
+    from tools import email_client
+    sw = _read_switches()
+    clean = (arg or "").strip()
+    low = clean.lower()
+    if low.startswith("send "):
+        if not sw.get("email_send_wren", False):
+            return {
+                "ok": True,
+                "cmd": "chat",
+                "reply": "Wren Email Send is OFF — enable 'Email · Wren send (SMTP · /mail send)' in the Switches tab first.",
+                "model": "mail",
+                "rule_only": True,
+                "latency_ms": 0.0,
+            }
+        parts = [p.strip() for p in clean[5:].split("|", 2)]
+        if len(parts) < 3 or not parts[0]:
+            return {"ok": True, "cmd": "chat", "reply": "Usage: `/mail send recipient@example.com | Subject | Body`", "model": "mail", "rule_only": True, "latency_ms": 0.0}
+        try:
+            res = email_client.send_as_wren(parts[0], parts[1], parts[2])
+            return {"ok": True, "cmd": "chat", "reply": f"Sent email from `{res['from']}` to `{res['to']}` (Subject: **{res['subject']}**).", "model": "mail", "rule_only": True, "latency_ms": 0.0}
+        except Exception as exc:
+            return {"ok": True, "cmd": "chat", "reply": f"[Mail send error] {exc}", "model": "mail", "rule_only": True, "latency_ms": 0.0}
+
+    profile = "wren" if low.startswith("wren") else "jaro"
+    rest = clean[4:].strip() if low.startswith(("jaro", "wren")) else clean
+    need_sw = "email_read_wren" if profile == "wren" else "email_read_jaro"
+    if not sw.get(need_sw, False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": f"Email read for '{profile}' is OFF — enable '{need_sw}' in the Switches tab first.",
+            "model": "mail",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    query = rest[7:].strip() if rest.lower().startswith("search ") else ("UNSEEN" if rest.lower() in ("", "unread", "unseen") else rest)
+    try:
+        msgs = email_client.fetch_messages(profile=profile, query=query, limit=6)
+        if not msgs:
+            return {"ok": True, "cmd": "chat", "reply": f"**[{profile} inbox]** No matching messages.", "model": "mail", "rule_only": True, "latency_ms": 0.0}
+        lines = [f"- **{m['subject']}** — {m['from']} ({m['date']})" for m in msgs]
+        return {"ok": True, "cmd": "chat", "reply": f"**[{profile} inbox · {len(msgs)} messages]**\n" + "\n".join(lines), "model": "mail", "rule_only": True, "latency_ms": 0.0}
+    except Exception as exc:
+        return {"ok": True, "cmd": "chat", "reply": f"[Mail read error] {exc}", "model": "mail", "rule_only": True, "latency_ms": 0.0}
+
+
+def _read_schedule() -> list[dict]:
+    try:
+        if SCHEDULE_PATH.exists():
+            data = json.loads(SCHEDULE_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+    except Exception:
+        pass
+    return []
+
+
+def _write_schedule(items: list[dict]) -> None:
+    SCHEDULE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SCHEDULE_PATH.write_text(json.dumps(items, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _check_schedule_reminders() -> None:
+    items = _read_schedule()
+    if not items:
+        return
+    now_hm = time.strftime("%H:%M")
+    today = time.strftime("%Y-%m-%d")
+    changed = False
+    for it in items:
+        if it.get("done") or it.get("notified_date") == today:
+            continue
+        hm = str(it.get("time") or "")
+        if hm and hm <= now_hm:
+            msg = str(it.get("text") or "Reminder")
+            it["notified_date"] = today
+            changed = True
+            try:
+                subprocess.Popen(
+                    ["notify-send", "-a", "Wren", "-u", "normal", f"Wren Reminder ({hm})", msg],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except Exception:
+                pass
+            if _read_switches().get("voice", False):
+                _speak_async(f"Przypomnienie na {hm}: {msg}")
+    if changed:
+        _write_schedule(items)
+
+
+def _handle_remind(arg: str) -> dict:
+    clean = (arg or "").strip()
+    if not clean or clean.lower() == "list":
+        items = _read_schedule()
+        if not items:
+            return {"ok": True, "cmd": "chat", "reply": "No reminders scheduled. Add one with `/remind 14:30 Call client`.", "model": "schedule", "rule_only": True, "latency_ms": 0.0}
+        lines = [f"- `{it.get('time', '')}` — {it.get('text', '')}" + (" ✓" if it.get("notified_date") == time.strftime("%Y-%m-%d") else "") for it in items]
+        return {"ok": True, "cmd": "chat", "reply": "**Scheduled reminders:**\n" + "\n".join(lines), "model": "schedule", "rule_only": True, "latency_ms": 0.0}
+    if clean.lower() == "clear":
+        _write_schedule([])
+        return {"ok": True, "cmd": "chat", "reply": "Cleared all scheduled reminders.", "model": "schedule", "rule_only": True, "latency_ms": 0.0}
+    import re
+    m = re.match(r"^(\d{1,2}:\d{2})\s+(.+)$", clean)
+    if not m:
+        return {"ok": True, "cmd": "chat", "reply": "Usage: `/remind HH:MM <message>` (e.g. `/remind 15:00 Standup`), `/remind`, or `/remind clear`.", "model": "schedule", "rule_only": True, "latency_ms": 0.0}
+    hm = f"{int(m.group(1).split(':')[0]):02d}:{int(m.group(1).split(':')[1]):02d}"
+    msg = m.group(2).strip()
+    items = _read_schedule()
+    items.append({"time": hm, "text": msg, "notified_date": ""})
+    items.sort(key=lambda x: x.get("time", ""))
+    _write_schedule(items)
+    return {"ok": True, "cmd": "chat", "reply": f"Reminder set for **`{hm}`**: {msg}", "model": "schedule", "rule_only": True, "latency_ms": 0.0}
+
+
+def _call_llm_raw(prompt: str, system_prompt: str | None = None) -> str:
+    """Call active LLM directly without polluting self/memories.json or dialogue_state.json."""
+    try:
+        from tools import cloud_api
+        route = brain.route("chat")
+        model = (route.get("model") or "").strip()
+        sys_p = system_prompt or "You are Wren, a helpful local Linux AI companion. Answer concisely in the user's language. Do NOT output any [[...]] tags."
+        if model.startswith("api:"):
+            res = cloud_api.generate(model, prompt, system_prompt=sys_p)
+            return (res.get("text") or res.get("reply") or "").strip() if res.get("ok") else ""
+        res = ollama.generate(model=model or DEFAULT_OLLAMA_MODEL, user_text=prompt, system_prompt=sys_p, timeout_s=90)
+        if res.get("ok"):
+            return (res.get("text") or res.get("reply") or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _handle_screen_ask(question: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("screen", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Screen vision is OFF — enable 'Screen vision (OCR)' in the Switches tab first.",
+            "model": "screen",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    t0 = time.monotonic()
+    shot = "/tmp/wren-screen.png"
+    _emit({"ok": True, "cmd": "term_start", "task": "Screen capture & OCR"})
+    try:
+        subprocess.check_call(["grim", shot], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        _emit({"ok": True, "cmd": "term_line", "line": f"✓ Captured screen -> {shot}"})
+        try:
+            ocr = subprocess.check_output(["tesseract", shot, "stdout", "-l", "pol+eng", "--psm", "6"], text=True, stderr=subprocess.DEVNULL, timeout=15).strip()
+        except Exception:
+            ocr = subprocess.check_output(["tesseract", shot, "stdout", "--psm", "6"], text=True, stderr=subprocess.DEVNULL, timeout=15).strip()
+        _emit({"ok": True, "cmd": "term_line", "line": f"✓ OCR extracted {len(ocr)} chars"})
+        q = question.strip() or "Opisz krótko co widać na ekranie i czy jest tam jakiś błąd lub ważna informacja."
+        prompt = f"User asked about their current Linux screen: {q}\n\nOCR text captured from screen:\n{ocr[:2600]}"
+        reply = _call_llm_raw(prompt) or f"Screen OCR ({len(ocr)} chars):\n{ocr[:1200]}"
+    except Exception as exc:
+        _emit({"ok": True, "cmd": "term_line", "line": f"✗ Error: {exc}"})
+        reply = f"[Screen error] {exc}"
+    dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    _emit({"ok": True, "cmd": "term_done", "rc": 0, "latency_ms": dt_ms})
+    if reply and sw.get("voice", False):
+        _speak_async(reply)
+    return {"ok": True, "cmd": "chat", "reply": reply, "model": "screen", "rule_only": False, "latency_ms": dt_ms}
+
+
+def _gdrive_dir() -> Path:
+    env_d = (os.environ.get("WREN_GDRIVE_DIR") or "").strip()
+    if env_d:
+        return Path(env_d).expanduser()
+    for cand in (Path.home() / "GoogleDrive", Path.home() / "Drive"):
+        if cand.exists():
+            return cand
+    return Path.home() / "GoogleDrive"
+
+
+def _handle_gh(arg: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("github_access", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "GitHub CLI is OFF — enable 'GitHub CLI (/gh · read-only)' in the Switches tab first.",
+            "model": "github",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    parts = (arg or "").strip().split(None, 1)
+    sub = parts[0].lower() if parts else "repos"
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    try:
+        if sub == "repos":
+            out = subprocess.check_output(["gh", "repo", "list", "--limit", "15"], text=True, stderr=subprocess.STDOUT, timeout=15)
+        elif sub == "issues" and rest:
+            out = subprocess.check_output(["gh", "issue", "list", "-R", rest, "--limit", "15"], text=True, stderr=subprocess.STDOUT, timeout=15)
+        elif sub == "prs" and rest:
+            out = subprocess.check_output(["gh", "pr", "list", "-R", rest, "--limit", "15"], text=True, stderr=subprocess.STDOUT, timeout=15)
+        elif sub == "search" and rest:
+            out = subprocess.check_output(["gh", "search", "repos", rest, "--limit", "10"], text=True, stderr=subprocess.STDOUT, timeout=15)
+        else:
+            out = "Usage:\n- `/gh repos`\n- `/gh issues owner/repo`\n- `/gh prs owner/repo`\n- `/gh search <query>`"
+        reply = f"**[GitHub · {sub}]**\n```\n{out.strip()[:2400]}\n```"
+    except Exception as exc:
+        reply = f"[GitHub error] {exc}"
+    return {"ok": True, "cmd": "chat", "reply": reply, "model": "github", "rule_only": True, "latency_ms": 0.0}
+
+
+def _handle_drive(arg: str) -> dict:
+    sw = _read_switches()
+    if not sw.get("gdrive_access", False):
+        return {
+            "ok": True,
+            "cmd": "chat",
+            "reply": "Google Drive is OFF — enable 'Google Drive (/drive · ~/GoogleDrive)' in the Switches tab first.",
+            "model": "drive",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        }
+    root = _gdrive_dir()
+    if not root.exists():
+        return {"ok": True, "cmd": "chat", "reply": f"Google Drive folder not found: `{root}` (set `WREN_GDRIVE_DIR` or mount `~/GoogleDrive`).", "model": "drive", "rule_only": True, "latency_ms": 0.0}
+    parts = (arg or "").strip().split(None, 1)
+    sub = parts[0].lower() if parts else "list"
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    try:
+        if sub in ("list", "ls"):
+            files = [p for p in root.rglob("*") if p.is_file() and not any(x.startswith(".") for x in p.relative_to(root).parts)]
+            files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            lines = [f"- `{p.relative_to(root)}`" for p in files[:25]]
+            reply = f"**[Google Drive · {root} ({len(files)} files)]**\n" + ("\n".join(lines) if lines else "(empty)")
+        elif sub == "search" and rest:
+            q = rest.lower()
+            hits = []
+            for p in root.rglob("*"):
+                if not p.is_file() or any(x.startswith(".") for x in p.relative_to(root).parts):
+                    continue
+                rel = str(p.relative_to(root))
+                if q in rel.lower():
+                    hits.append(f"- `{rel}` (filename match)")
+                elif p.suffix.lower() in (".md", ".txt", ".json", ".csv", ".py") and p.stat().st_size < 512_000:
+                    try:
+                        txt = p.read_text(encoding="utf-8", errors="ignore")
+                        if q in txt.lower():
+                            hits.append(f"- `{rel}` (content match)")
+                    except Exception:
+                        pass
+                if len(hits) >= 15:
+                    break
+            reply = f"**[Google Drive search: `{rest}`]**\n" + ("\n".join(hits) if hits else "No matches.")
+        elif sub == "read" and rest:
+            target = (root / rest).resolve()
+            if root.resolve() not in target.parents and target != root.resolve():
+                return {"ok": True, "cmd": "chat", "reply": "Invalid path outside Google Drive.", "model": "drive", "rule_only": True, "latency_ms": 0.0}
+            if not target.is_file():
+                return {"ok": True, "cmd": "chat", "reply": f"File not found: `{rest}`", "model": "drive", "rule_only": True, "latency_ms": 0.0}
+            content = target.read_text(encoding="utf-8", errors="replace")[:3000]
+            reply = f"**[Google Drive · `{rest}`]**\n\n{content}"
+        else:
+            reply = "Usage:\n- `/drive` or `/drive list`\n- `/drive search <query>`\n- `/drive read <relative/path>`"
+    except Exception as exc:
+        reply = f"[Google Drive error] {exc}"
+    return {"ok": True, "cmd": "chat", "reply": reply, "model": "drive", "rule_only": True, "latency_ms": 0.0}
+
+
+def _handle_chat(text: str) -> dict:
+    stripped = (text or "").strip()
+    if stripped.lower().startswith("/gh ") or stripped.lower() == "/gh":
+        res = _handle_gh(stripped[3:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/drive ") or stripped.lower() == "/drive":
+        res = _handle_drive(stripped[6:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/remind ") or stripped.lower() == "/remind":
+        res = _handle_remind(stripped[7:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/screen ") or stripped.lower() == "/screen":
+        res = _handle_screen_ask(stripped[7:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/mail ") or stripped.lower() == "/mail":
+        res = _handle_mail(stripped[5:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/worker ") or stripped.lower() == "/worker":
+        res = _handle_worker(stripped[7:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/learn ") or stripped.lower() == "/learn":
+        res = _handle_learn(stripped[6:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/web ") or stripped.lower() == "/web":
+        res = _handle_web_read(stripped[4:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/gui ") or stripped.lower() == "/gui":
+        res = _handle_gui_control(stripped[4:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/note "):
+        body = stripped[6:].strip()
+        if "|" in body:
+            title, content = [x.strip() for x in body.split("|", 1)]
+        else:
+            title, content = f"Wren Note {time.strftime('%Y-%m-%d %H-%M')}", body
+        p = _safe_vault_path(title)
+        if p is not None:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content + "\n", encoding="utf-8")
+            return {"ok": True, "cmd": "chat", "reply": f"Saved note to Vault: `{p.name}`", "model": "vault", "rule_only": True, "latency_ms": 0.0}
+    if stripped.lower().startswith("/do "):
+        res = _handle_goose_do(stripped[4:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    from gui import chat as gui_chat
+    from tools import runner as _runner
+    t0 = time.monotonic()
+    ctx = _heartbeat_context_line().strip()
+    rag = _vault_rag_context(text).strip()
+    wmem = _working_memory_context().strip()
+    orig_sys = _runner.SYSTEM_PROMPT
+    try:
+        extra = "\n".join(x for x in (ctx, rag, wmem) if x)
+        if extra:
+            _runner.SYSTEM_PROMPT = orig_sys + "\n" + extra
+        res = gui_chat.chat_turn(text)
+        reply = res.get("reply") or ""
+        import re as _re
+        m_plan = _re.search(r"\[\[PLAN:\s*(.+?)\]\]", reply, _re.S)
+        if m_plan and _read_switches().get("working_memory", True):
+            try:
+                from tools import autonomous_loop as auto_loop
+                auto_loop.write_plan(m_plan.group(1).strip())
+            except Exception:
+                pass
+            reply = _re.sub(r"\[\[PLAN:\s*.+?\]\]", "", reply, flags=_re.S).strip()
+        m_web = _re.search(r"\[\[WEB:\s*(.+?)\]\]", reply, _re.S)
+        m_gui = _re.search(r"\[\[GUI:\s*(.+?)\]\]", reply, _re.S)
+        m_learn = _re.search(r"\[\[LEARN:\s*(.+?)\]\]", reply, _re.S)
+        m_do = _re.search(r"\[\[DO:\s*(.+?)\]\]", reply, _re.S)
+        m_worker = _re.search(r"\[\[WORKER:\s*(.+?)\]\]", reply, _re.S)
+        m_gh = _re.search(r"\[\[GH:\s*(.+?)\]\]", reply, _re.S)
+        m_drive = _re.search(r"\[\[DRIVE:\s*(.+?)\]\]", reply, _re.S)
+        m_mail = _re.search(r"\[\[MAIL:\s*(.+?)\]\]", reply, _re.S)
+        if m_gh and _read_switches().get("github_access", False):
+            gh_res = _handle_gh(m_gh.group(1).strip())
+            reply = _call_llm_raw(f"User asked: {text}\n\nGitHub result:\n{gh_res.get('reply', '')}\n\nAnswer concisely in user's language.") or gh_res.get("reply") or ""
+        elif m_drive and _read_switches().get("gdrive_access", False):
+            dr_res = _handle_drive(m_drive.group(1).strip())
+            reply = _call_llm_raw(f"User asked: {text}\n\nGoogle Drive result:\n{dr_res.get('reply', '')}\n\nAnswer concisely in user's language.") or dr_res.get("reply") or ""
+        elif m_mail and (_read_switches().get("email_read_jaro", False) or _read_switches().get("email_read_wren", False)):
+            mail_arg = m_mail.group(1).strip()
+            if not mail_arg.lower().startswith("send"):
+                ml_res = _handle_mail(mail_arg)
+                reply = _call_llm_raw(f"User asked: {text}\n\nEmail inbox result:\n{ml_res.get('reply', '')}\n\nAnswer concisely in user's language.") or ml_res.get("reply") or ""
+        elif m_worker and _read_switches().get("subagent_worker", False):
+            w_res = _handle_worker(m_worker.group(1).strip())
+            if w_res.get("escalate"):
+                followup = f"User asked: {text}\n\nLocal Worker failed verification ({w_res.get('reply', '')[:400]}). Answer the user directly in their language."
+            else:
+                followup = f"User asked: {text}\n\nVerified local Worker output:\n{w_res.get('reply', '')}\n\nPresent the final answer concisely in the user's language."
+            reply = _call_llm_raw(followup) or w_res.get("reply") or ""
+        elif m_do and _read_switches().get("goose_hands", False):
+            do_res = _handle_goose_do(m_do.group(1).strip())
+            reply = _call_llm_raw(
+                f"User asked: {text}\n\nTerminal agent (Goose) execution output:\n{(do_res.get('reply') or '')[:2200]}\n\n"
+                "Summarize what was done and the result concisely in the user's language."
+            ) or do_res.get("reply") or ""
+        elif m_learn and _read_switches().get("browser_web", False):
+            learn_res = _handle_learn(m_learn.group(1).strip())
+            reply = learn_res.get("reply") or reply
+        elif m_web and _read_switches().get("browser_web", False):
+            web_res = _handle_web_read(m_web.group(1).strip())
+            reply = _call_llm_raw(f"User asked: {text}\n\nLive web result:\n{web_res.get('reply', '')}\n\nAnswer the user concisely in their language using this live web data.") or web_res.get("reply") or ""
+        elif m_gui and _read_switches().get("app_control", False):
+            gui_res = _handle_gui_control(m_gui.group(1).strip())
+            reply = gui_res.get("reply") or reply
+        reply = _re.sub(r"\[\[(?:DO|WEB|GUI|LEARN|WORKER|GH|DRIVE|MAIL|PLAN):.*?\]\]", "", reply, flags=_re.S).strip()
+    finally:
+        _runner.SYSTEM_PROMPT = orig_sys
+    dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    _append_chat_history(stripped, reply)
+    if reply and _read_switches().get("voice", False):
+        _speak_async(reply)
+    return {
+        "ok": bool(res.get("ok")),
+        "cmd": "chat",
+        "reply": reply,
+        "model": res.get("model") or "",
+        "rule_only": bool(res.get("rule_only")),
+        "latency_ms": dt_ms,
+    }
+
+
+_STDOUT_LOCK = threading.Lock()
+_VOSK_MODELS: dict[str, object] = {}
+_MIC_LOCK = threading.Lock()
+_MIC_BUSY = False
+_CHAT_BUSY = False
+
+
+def _emit(payload: dict) -> None:
+    with _STDOUT_LOCK:
+        print(json.dumps(payload, ensure_ascii=False), flush=True)
+
+
+def _stt_model_dir() -> Path | None:
+    vid = str(_read_switches().get("tts_voice") or DEFAULT_VOICE).lower()
+    pl_dir = BASE / "models" / "vosk-model-small-pl-0.22"
+    en_dir = BASE / "models" / "vosk-model-small-en-us-0.15"
+    if vid.startswith("en") and en_dir.exists():
+        return en_dir
+    if pl_dir.exists():
+        return pl_dir
+    if en_dir.exists():
+        return en_dir
+    return None
+
+
+def _get_vosk_model():
+    mdir = _stt_model_dir()
+    if mdir is None:
+        return None
+    key = str(mdir)
+    if key not in _VOSK_MODELS:
+        import vosk
+        vosk.SetLogLevel(-1)
+        _VOSK_MODELS[key] = vosk.Model(key)
+    return _VOSK_MODELS[key]
+
+
+def _is_speaking() -> bool:
+    with _SPEAK_LOCK:
+        if _SPEAK_ACTIVE:
+            return True
+        if any(p.poll() is None for p in _SPEAK_PROCS):
+            return True
+        if _SPEAK_ENDED_AT and (time.monotonic() - _SPEAK_ENDED_AT) < 1.5:
+            return True
+        return False
+
+
+def _record_and_transcribe_once(max_sec: float = 10.0, silence_sec: float = 1.4) -> str:
+    import vosk
+    model = _get_vosk_model()
+    if model is None:
+        raise RuntimeError("No Vosk STT model found in models/")
+    rec = vosk.KaldiRecognizer(model, 16000)
+    proc = subprocess.Popen(
+        ["pw-record", "--raw", "--format=s16", "--rate=16000", "--channels=1", "-"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    t0 = time.monotonic()
+    last_voice = t0
+    heard_any = False
+    chunks: list[str] = []
+    try:
+        while time.monotonic() - t0 < max_sec:
+            if _is_speaking():
+                break
+            data = proc.stdout.read(4000) if proc.stdout else b""
+            if not data:
+                break
+            if rec.AcceptWaveform(data):
+                res = json.loads(rec.Result() or "{}")
+                txt = (res.get("text") or "").strip()
+                if txt:
+                    chunks.append(txt)
+                    heard_any = True
+                    last_voice = time.monotonic()
+            else:
+                part = json.loads(rec.PartialResult() or "{}")
+                if (part.get("partial") or "").strip():
+                    heard_any = True
+                    last_voice = time.monotonic()
+            if heard_any and (time.monotonic() - last_voice) >= silence_sec:
+                break
+        final = json.loads(rec.FinalResult() or "{}")
+        ftxt = (final.get("text") or "").strip()
+        if ftxt:
+            chunks.append(ftxt)
+    finally:
+        try:
+            proc.terminate()
+            proc.wait(timeout=1)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    return " ".join(chunks).strip()
+
+
+def _mic_listen_thread(auto_send: bool = True) -> None:
+    global _MIC_BUSY
+    with _MIC_LOCK:
+        if _MIC_BUSY:
+            return
+        _MIC_BUSY = True
+    _emit({"ok": True, "cmd": "stt_state", "listening": True})
+    try:
+        text = _record_and_transcribe_once(max_sec=12.0, silence_sec=1.4)
+        if text:
+            _emit({"ok": True, "cmd": "stt_result", "text": text, "auto_send": auto_send})
+    except Exception as exc:
+        _emit({"ok": False, "cmd": "stt_result", "error": str(exc), "text": "", "auto_send": False})
+    finally:
+        with _MIC_LOCK:
+            _MIC_BUSY = False
+        _emit({"ok": True, "cmd": "stt_state", "listening": False})
+
+
+def _handsfree_worker() -> None:
+    while True:
+        time.sleep(0.4)
+        try:
+            sw = _read_switches()
+            if not sw.get("handsfree", False):
+                continue
+            if _CHAT_BUSY or _is_speaking() or _MIC_BUSY:
+                continue
+            with _MIC_LOCK:
+                if _MIC_BUSY:
+                    continue
+                _MIC_BUSY = True
+            _emit({"ok": True, "cmd": "stt_state", "listening": True})
+            try:
+                text = _record_and_transcribe_once(max_sec=8.0, silence_sec=1.3)
+                if text and len(text) >= 2 and not _is_speaking() and _read_switches().get("handsfree", False):
+                    _emit({"ok": True, "cmd": "stt_result", "text": text, "auto_send": True})
+            finally:
+                with _MIC_LOCK:
+                    _MIC_BUSY = False
+                _emit({"ok": True, "cmd": "stt_state", "listening": False})
+        except Exception:
+            time.sleep(1.5)
+
+
+def _autonomous_worker() -> None:
+    interval = max(30, int(os.environ.get("WREN_AUTO_INTERVAL", "180")))
+    max_steps = max(1, int(os.environ.get("WREN_AUTO_MAX_STEPS", "40")))
+    step = 0
+    while True:
+        time.sleep(2.0)
+        try:
+            from tools import autonomous_loop as auto_loop
+            if not _read_switches().get("autonomous_loop", False):
+                step = 0
+                continue
+            if not auto_loop.should_continue(step, max_steps):
+                continue
+            if _CHAT_BUSY or _MIC_BUSY:
+                continue
+            step += 1
+            _emit({"ok": True, "cmd": "term_start", "task": f"Autonomy step {step}/{max_steps}"})
+            res = auto_loop.run_one_cycle(step, _vault_dir(), _handle_goose_do, _handle_learn, _handle_worker)
+            _emit({"ok": True, "cmd": "term_line", "line": f"✓ Step {step} ({res.get('action', '')}): {res.get('summary', '')[:180]}"})
+            _emit({"ok": True, "cmd": "term_done", "rc": 0, "latency_ms": 0.0})
+            for _ in range(interval):
+                time.sleep(1.0)
+                if not auto_loop.should_continue(step, max_steps):
+                    break
+        except Exception:
+            time.sleep(10.0)
+
+
+def main() -> int:
+    global _CHAT_BUSY
+    _init_saved_model()
+    threading.Thread(target=_handsfree_worker, daemon=True).start()
+    threading.Thread(target=_autonomous_worker, daemon=True).start()
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        cmd = ""
+        try:
+            req = json.loads(line)
+            cmd = str(req.get("cmd", ""))
+            if cmd == "heartbeat":
+                resp = _handle_heartbeat()
+            elif cmd == "set_model":
+                resp = _handle_set_model(req.get("model", ""))
+            elif cmd == "set_switch":
+                resp = _handle_set_switch(req.get("key", ""), req.get("value", False))
+            elif cmd == "set_voice":
+                resp = _handle_set_voice(req.get("voice", ""))
+            elif cmd == "add_api_key":
+                resp = _handle_add_api_key(req.get("key", ""))
+            elif cmd == "remove_api_key":
+                resp = _handle_remove_api_key(req.get("provider", ""))
+            elif cmd == "vault_read":
+                resp = _handle_vault_read(req.get("path", ""))
+            elif cmd == "vault_save":
+                resp = _handle_vault_save(req.get("path", ""), req.get("content", ""))
+            elif cmd == "test_voice":
+                resp = _handle_test_voice(req.get("voice", ""))
+            elif cmd == "mic_listen":
+                threading.Thread(target=_mic_listen_thread, args=(True,), daemon=True).start()
+                resp = {"ok": True, "cmd": "mic_listen"}
+            elif cmd == "memory_add":
+                resp = _handle_memory_add(req.get("text", ""))
+            elif cmd == "memory_forget":
+                resp = _handle_memory_forget(req.get("id", -1))
+            elif cmd == "task_add":
+                resp = _handle_task_add(req.get("text", ""))
+            elif cmd == "task_toggle":
+                resp = _handle_task_toggle(req.get("index", -1), bool(req.get("done", False)))
+            elif cmd == "task_delete":
+                resp = _handle_task_delete(req.get("index", -1))
+            elif cmd == "get_history":
+                resp = _handle_get_history()
+            elif cmd == "clear_chat":
+                resp = _handle_clear_chat()
+            elif cmd == "chat":
+                _CHAT_BUSY = True
+                try:
+                    resp = _handle_chat(req.get("text", ""))
+                finally:
+                    _CHAT_BUSY = False
+            elif cmd == "quit":
+                _stop_speaking()
+                _emit({"ok": True, "cmd": "quit"})
+                return 0
+            else:
+                resp = {"ok": False, "cmd": cmd, "error": f"Unknown cmd: {cmd}"}
+        except Exception as exc:
+            resp = {"ok": False, "cmd": cmd, "error": str(exc)}
+        _emit(resp)
+    _stop_speaking()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
