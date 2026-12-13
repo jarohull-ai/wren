@@ -44,6 +44,15 @@ def test_memory_indexer_core_candidate_registered():
     assert "lab-thresholds-tests" in ids
 
 
+def test_ask_test_hint_when_awaiting_promotion(tmp_base):
+    pg.ask_test("ingestion-benchmark", base=tmp_base)
+    pg.approve_and_test("ingestion-benchmark", base=tmp_base, runner=FakeRunner([(0, "1 passed")]))
+    pg.ask_promote("ingestion-benchmark", base=tmp_base)
+    r = pg.ask_test("ingestion-benchmark", base=tmp_base)
+    assert r["ok"] is False
+    assert "tak, awansuj ingestion-benchmark" in r["error"]
+
+
 def test_gate_requires_permission_before_test(tmp_base):
     r = pg.approve_and_test("ingestion-benchmark", base=tmp_base, runner=FakeRunner([(0, "1 passed")]))
     assert r["ok"] is False  # no permission asked yet

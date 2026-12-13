@@ -2402,6 +2402,19 @@ def _handle_chat(text: str) -> dict:
             )
             if _analysis:
                 res = {**res, "reply": _analysis}
+                try:
+                    from tools import promotion_gate as _pg2
+                    _st = ((_pg2.load_state().get("candidates") or {}).get(_cid) or {}).get("status")
+                    _hint = {
+                        "awaiting_promotion_permission": f"tak, awansuj {_cid}",
+                        "awaiting_fix_permission": f"tak, popraw {_cid}",
+                        "awaiting_test_permission": f"tak, testuj {_cid}",
+                    }.get(_st or "")
+                    if _hint:
+                        res = {**res, "reply": (res.get("reply") or "") +
+                               f"\n\nAby kontynuować, napisz: {_hint}"}
+                except Exception:
+                    pass
         _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if _low.startswith("/promote"):

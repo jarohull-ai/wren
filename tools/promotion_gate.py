@@ -178,8 +178,14 @@ def ask_test(cid: str, base: Path = BASE) -> dict:
     state = load_state()
     status = _entry(state, cid).get("status") or cand["status"]
     if status not in ("detected", "tested_failed"):
+        _hints = {
+            "awaiting_promotion_permission": f"test jest już zdany — czekam na zgodę na awans: napisz 'tak, awansuj {cid}'",
+            "awaiting_fix_permission": f"czeka na zgodę na poprawkę: napisz 'tak, popraw {cid}'",
+            "awaiting_test_permission": f"już czeka na zgodę na test: napisz 'tak, testuj {cid}'",
+        }
+        _hint = _hints.get(status, "najpierw rozstrzygnij bieżący krok")
         return {"ok": False, "candidate": cand,
-                "error": f"'{cid}' ma status {status} — najpierw rozstrzygnij bieżący krok."}
+                "error": f"'{cid}' ma status {status} — {_hint}."}
     entry = _set_status(state, cid, "awaiting_test_permission",
                         "Agent prosi o zgodę na przetestowanie.")
     return {"ok": True, "candidate": cand, "status": entry["status"]}

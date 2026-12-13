@@ -485,7 +485,8 @@ def test_promotion_ask_then_approval_runs_test(isolated_paths, monkeypatch: pyte
     assert "Czy pozwolisz mi go przetestować" in r1["reply"]
     assert pg.pending_permissions()
     r2 = qb._handle_chat("tak, testuj ingestion-benchmark")
-    assert r2["reply"] == "ANALIZA bramki: test OK."
+    assert r2["reply"].startswith("ANALIZA bramki: test OK.")
+    assert "Aby kontynuować, napisz: tak, awansuj ingestion-benchmark" in r2["reply"]
     # After a passing test the gate immediately asks for promotion consent.
     assert pg.load_state()["candidates"]["ingestion-benchmark"]["status"] == "awaiting_promotion_permission"
 
