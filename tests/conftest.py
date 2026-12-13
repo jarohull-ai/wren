@@ -294,12 +294,15 @@ _STATE_SNAPSHOT_MAX_BYTES = 256 * 1024
 
 
 @pytest.fixture(autouse=True)
-def _isolate_real_state(tmp_path, monkeypatch):
+def _isolate_real_state(tmp_path_factory, monkeypatch):
     import importlib
     from pathlib import Path as _P
 
     root = _P(__file__).resolve().parent.parent
     self_dir = root / "self"
+    # Seeded copies live OUTSIDE the test's own tmp_path (factory area),
+    # so tests asserting on their tmp_path contents never see them.
+    seed_dir = tmp_path_factory.mktemp("seeded-state")
     for mod_name, attrs in _STATE_CONSTANTS_SEEDED.items():
         try:
             mod = importlib.import_module(mod_name)
@@ -309,7 +312,7 @@ def _isolate_real_state(tmp_path, monkeypatch):
             target = getattr(mod, attr, None)
             if target is None:
                 continue
-            seeded = tmp_path / _P(str(target)).name
+            seeded = seed_dir / _P(str(target)).name
             try:
                 src = _P(str(target))
                 if src.is_file():
@@ -326,15 +329,15 @@ def _isolate_real_state(tmp_path, monkeypatch):
             target = getattr(mod, attr, None)
             if target is None:
                 continue
-            monkeypatch.setattr(mod, attr, tmp_path / _P(str(target)).name, raising=False)
+            monkeypatch.setattr(mod, attr, seed_dir / _P(str(target)).name, raising=False)
     # Vault writers in the bridge resolve through _vault_dir(); lessons
     # through WREN_VAULT_DIR. Point both at tmp for the test duration.
     try:
         _qbmod = importlib.import_module("tools.qt_bridge")
-        monkeypatch.setattr(_qbmod, "_vault_dir", lambda: tmp_path / "vault", raising=False)
+        monkeypatch.setattr(_qbmod, "_vault_dir", lambda: seed_dir / "vault", raising=False)
     except Exception:
         pass
-    monkeypatch.setenv("WREN_VAULT_DIR", str(tmp_path / "vault"))
+    monkeypatch.setenv("WREN_VAULT_DIR", str(seed_dir / "vault"))
     snap = {}
     try:
         for p in self_dir.iterdir():
