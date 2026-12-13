@@ -269,6 +269,11 @@ def pytest_collection_modifyitems(items):
                     item.add_marker(pytest.mark.xfail(reason=reason, strict=False))
                 break
 # === END CORE-TESTS QUARANTINE ===
+# Suite runs must never open browser windows on the owner's desktop:
+# pass WREN_NO_BROWSER_WINDOWS=1 in the environment when launching a
+# full suite by hand (autonomy sets it itself via the bridge env).
+# It is deliberately NOT set globally here: launch-logic tests with
+# real paths must keep their original semantics.
 
 # === STATE ISOLATION (2026-12-13) ===
 # Tests must never read/write the real self/ state or the real Obsidian

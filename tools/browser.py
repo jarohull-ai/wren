@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import json
 import re
+import os
 import shutil
 import subprocess
 import sys
@@ -352,11 +353,13 @@ def _launch_plain_browser(browser, launcher=None):
     debug profile. Returns {ok, browser, reason} like
     launch_installed_browser. ``launcher`` is the test seam:
     a callable taking the command list. Never raises."""
+    if launcher is None and os.environ.get("WREN_NO_BROWSER_WINDOWS"):
+        return {"ok": False, "browser": (browser or ""),
+                "reason": "Browser windows are disabled in this context (headless-only)."}
     try:
         name = (browser or "").strip().lower()
         exe = None
         if sys.platform.startswith("win"):
-            import os
             for cand in _WINDOWS_PLAIN_BROWSERS.get(name, ()):
                 p = os.path.expandvars(cand)
                 if Path(p).is_file():
@@ -418,6 +421,9 @@ def launch_installed_browser(browser="chrome", url=None, port=CDP_PORT,
     name = (browser or "chrome").strip().lower()
     if name not in ("chrome", "edge"):
         name = "chrome"
+    if launcher is None and os.environ.get("WREN_NO_BROWSER_WINDOWS"):
+        return {"ok": False, "browser": name,
+                "reason": "Browser windows are disabled in this context (headless-only)."}
     exe = _find_browser_exe(name)
     if not exe:
         return {"ok": False, "browser": name,

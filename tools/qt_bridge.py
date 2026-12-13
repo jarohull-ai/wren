@@ -1112,7 +1112,7 @@ def _clean_agent_output(raw: str, task_text: str = "") -> str:
     return "\n".join(out_lines)
 
 
-def _handle_hermes_do(task_text: str) -> dict:
+def _handle_hermes_do(task_text: str, source: str = "chat") -> dict:
     """Run Hermes in the isolated Wren worktree as the coding executor."""
     sw = _read_switches()
     if not sw.get("goose_hands", False):
@@ -1143,6 +1143,15 @@ def _handle_hermes_do(task_text: str) -> dict:
     if venv_bin.is_dir():
         env["PATH"] = f"{venv_bin}{os.pathsep}{env.get('PATH', '')}"
         env["VIRTUAL_ENV"] = str(BASE / ".venv")
+    if source == "autonomy":
+        _shims = BASE / "tools" / "browser_shims"
+        if _shims.is_dir():
+            env["PATH"] = f"{_shims}{os.pathsep}{env.get('PATH', '')}"
+        env.pop("DISPLAY", None)
+        env.pop("WAYLAND_DISPLAY", None)
+        env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        env["WREN_NO_BROWSER_WINDOWS"] = "1"
     env["NO_COLOR"] = "1"
     cwd_note = (
         f"Your working directory is already `{run_cwd}`. Use only this directory and never cd to a parent. "
@@ -1342,7 +1351,7 @@ def _handle_goose_do(task_text: str, source: str = "chat") -> dict:
                 "latency_ms": 0.0,
             }
     if _terminal_agent_name() == "hermes":
-        return _handle_hermes_do(task_text)
+        return _handle_hermes_do(task_text, source=source)
     sw = _read_switches()
     if not sw.get("goose_hands", False):
         return {
@@ -1380,7 +1389,9 @@ def _handle_goose_do(task_text: str, source: str = "chat") -> dict:
         # fast instead of opening windows on the owner's desktop.
         env.pop("DISPLAY", None)
         env.pop("WAYLAND_DISPLAY", None)
+        env.pop("DBUS_SESSION_BUS_ADDRESS", None)
         env["QT_QPA_PLATFORM"] = "offscreen"
+        env["WREN_NO_BROWSER_WINDOWS"] = "1"
     env["GOOSE_MODE"] = "auto"
     env["NO_COLOR"] = "1"
     cwd_note = (
