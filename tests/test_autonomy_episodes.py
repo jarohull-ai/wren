@@ -38,6 +38,17 @@ def test_unchanged_plan_without_artifact_is_rejected_as_noop():
     assert "no-op" in msg
 
 
+def test_expired_pause_is_cleared_on_next_outcome(tmp_path, monkeypatch):
+    health_path = tmp_path / "autonomy_health.json"
+    monkeypatch.setattr(al, "HEALTH_PATH", health_path)
+    health_path.write_text(json.dumps(
+        {"consecutive_failures": 0, "pause_level": 1, "paused_until": 1.0}), encoding="utf-8")
+    al.record_cycle_outcome("DO: something completely new", False, "REJECT")
+    state = json.loads(health_path.read_text(encoding="utf-8"))
+    assert state["paused_until"] == 0
+    assert state["consecutive_failures"] == 1
+
+
 def test_record_episode_appends_json_lines(tmp_path):
     target = tmp_path / "episodes.jsonl"
     al.record_episode(1, "DO: a", True, "Deterministic PASS", "ok", path=target)

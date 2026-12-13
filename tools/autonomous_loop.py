@@ -150,6 +150,8 @@ def record_cycle_outcome(action: str, ok: bool, audit: str = "") -> None:
         return
     health = _load_health()
     now = time.time()
+    if float(health.get("paused_until") or 0) <= now:
+        health["paused_until"] = 0
     health["updated_at"] = now
     if ok:
         health.update(consecutive_failures=0, pause_level=0, paused_until=0)
