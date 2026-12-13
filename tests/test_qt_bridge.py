@@ -652,6 +652,53 @@ def _goose_sequence_popen(outputs, calls):
     return FakePopenSeq
 
 
+def test_local_readonly_queries_answer_from_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import os as _os
+    import time as _time
+    import types as _types
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tools" / "browser.py").write_text("a\nb\nc\nd\ne\n", encoding="utf-8")
+    (tmp_path / "tools" / "other.py").write_text("x\n", encoding="utf-8")
+    (tmp_path / "tools" / "note.txt").write_text("x\n", encoding="utf-8")
+    (tmp_path / "tools" / "qt_bridge.py").write_text(
+        "SWITCHES_PATH = 1\nnope\nx SWITCHES_PATH y\nSWITCHES_PATH\nno\n",
+        encoding="utf-8")
+    probe = tmp_path / "tests" / "test_x.py"
+    probe.write_text("x\n", encoding="utf-8")
+    _os.utime(probe, (1700000000, 1700000000))
+    monkeypatch.setattr(qb, "BASE", tmp_path)
+
+    r = qb._handle_local_readonly_query("Sprawdź narzędziem, ile linii ma plik tools/browser.py.")
+    assert r is not None and "ma 5 linii" in r["reply"] and r["model"] == "local-tools"
+
+    r = qb._handle_local_readonly_query(
+        "Policz w pliku tools/qt_bridge.py, ile linii zawiera tekst SWITCHES_PATH.")
+    assert r is not None and "jest 3 linii zawierających" in r["reply"]
+
+    r = qb._handle_local_readonly_query(
+        "Sprawdź datę i godzinę ostatniej modyfikacji pliku tests/test_x.py.")
+    expect = _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(1700000000))
+    assert r is not None and expect in r["reply"]
+
+    r = qb._handle_local_readonly_query(
+        "Ile plików *.py znajduje się bezpośrednio w katalogu tools/?")
+    assert r is not None and "bezpośrednio 3 plików" in r["reply"]
+
+    r = qb._handle_local_readonly_query("Ile wolnego miejsca jest na dysku repo?")
+    assert r is not None and "GiB wolnego miejsca" in r["reply"]
+
+    monkeypatch.setattr(qb.subprocess, "run",
+                        lambda *a, **k: _types.SimpleNamespace(stdout="fix one\nfix two\n"))
+    r = qb._handle_local_readonly_query("Podaj tytuły trzech ostatnich commitów w repo Wrena.")
+    assert r is not None and "fix one" in r["reply"] and "fix two" in r["reply"]
+
+    # Non-matching / unsafe inputs fall through to the model.
+    assert qb._handle_local_readonly_query("Opowiedz mi bajkę o tools/browser.py") is None
+    assert qb._handle_local_readonly_query("ile linii ma plik tools/brak_pliku_xyz.py") is None
+    assert qb._handle_local_readonly_query("ile linii ma plik ../outside.py") is None
+
+
 def test_self_knowledge_facts_line_counts_from_disk(
         isolated_paths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from tools import autonomous_loop as _al

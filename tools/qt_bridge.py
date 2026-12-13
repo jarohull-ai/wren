@@ -997,6 +997,147 @@ def _self_knowledge_facts_line() -> str:
             + "; ".join(parts) + ".]")
 
 
+def _repo_path_from_text(text: str) -> Path | None:
+    """First plausible repo-relative file path in the text, contained in BASE."""
+    import re as _re
+    m = _re.search(r"((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.[A-Za-z0-9]+)", text or "")
+    if not m:
+        return None
+    rel = m.group(1).strip().lstrip("./")
+    if "://" in rel or rel.startswith("www."):
+        return None
+    try:
+        cand = (BASE / rel).resolve()
+        base_res = BASE.resolve()
+    except Exception:
+        return None
+    if cand != base_res and base_res not in cand.parents:
+        return None
+    return cand
+
+
+def _count_newlines(path: Path) -> int:
+    n = 0
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(1 << 16)
+            if not chunk:
+                break
+            n += chunk.count(b"\n")
+    return n
+
+
+def _count_lines_containing(path: Path, needle: str) -> int:
+    n = 0
+    with path.open("rb") as fh:
+        for raw in fh:
+            if needle in raw.decode("utf-8", errors="ignore"):
+                n += 1
+    return n
+
+
+def _handle_local_readonly_query(text: str) -> dict | None:
+    """Deterministic answers for simple read-only file/system questions.
+
+    Line counts, occurrence counts, modification times, file counts,
+    recent commit titles and free disk space are answered locally from
+    the filesystem — no executor model call, no guessed numbers. Returns
+    None when the text is not one of these simple questions."""
+    import re as _re
+    raw = (text or "").strip()
+    low = raw.lower()
+    if not raw:
+        return None
+
+    def _ret(reply: str) -> dict:
+        return {"ok": True, "cmd": "chat", "reply": reply,
+                "model": "local-tools", "rule_only": True, "latency_ms": 0.0}
+
+    # Recent commit titles (only the titles-only phrasing; hash/branch
+    # questions keep going to the model/self-check that handles them).
+    if "commit" in low and "ostatn" in low and "tytuł" in low:
+        words = {"jeden": 1, "jednego": 1, "dwa": 2, "dwóch": 2, "trzy": 3,
+                 "trzech": 3, "cztery": 4, "czterech": 4, "pięć": 5, "pięciu": 5,
+                 "siedem": 7, "dziesięć": 10}
+        n = None
+        dm = _re.search(r"\b(\d+)\b", low)
+        if dm:
+            n = int(dm.group(1))
+        else:
+            for w, v in words.items():
+                if _re.search(rf"\b{w}\b", low):
+                    n = v
+                    break
+        n = n or 3
+        try:
+            r = subprocess.run(["git", "-C", str(BASE), "log", f"-{n}", "--pretty=%s"],
+                               capture_output=True, text=True, timeout=10)
+            titles = [ln for ln in (r.stdout or "").splitlines() if ln.strip()]
+        except Exception:
+            titles = []
+        if titles:
+            return _ret("Ostatnie commity:\n" + "\n".join(
+                f"{i}. {t}" for i, t in enumerate(titles, 1)))
+        return None
+
+    # Free disk space on the repo filesystem.
+    if "wolnego miejsca" in low or "free space" in low:
+        try:
+            import shutil as _sh
+            free_gb = _sh.disk_usage(BASE).free / (1024 ** 3)
+            return _ret(f"Na dysku repozytorium jest {free_gb:.1f} GiB wolnego miejsca.")
+        except Exception:
+            return None
+
+    # Number of files with an extension directly in a directory.
+    gm = _re.search(r"\*\.([A-Za-z0-9]+)", raw)
+    if gm and "katalog" in low:
+        dm = _re.search(r"katalog\w*\s+([A-Za-z0-9_./-]+)", raw)
+        if dm:
+            rel = dm.group(1).strip().rstrip("/")
+            try:
+                cand = (BASE / rel).resolve()
+                if BASE.resolve() in cand.parents and cand.is_dir():
+                    files = [p for p in cand.iterdir()
+                             if p.is_file() and p.suffix == "." + gm.group(1)]
+                    return _ret(
+                        f"W katalogu {rel}/ jest bezpośrednio {len(files)} "
+                        f"plików *.{gm.group(1)}.")
+            except Exception:
+                pass
+        return None
+
+    path = _repo_path_from_text(raw)
+    if path is None or not path.is_file():
+        return None
+    rel_disp = path.relative_to(BASE.resolve()).as_posix() if BASE.resolve() in path.parents else str(path)
+
+    # Occurrences of a fixed string (lines containing it).
+    if "ile razy" in low or "ile linii zawiera" in low or "contains" in low:
+        nm = _re.search(r"tekst\s+([^\s,.;]+)", raw) or _re.search(
+            r"zawiera\s+([^\s,.;]+)", raw)
+        if nm:
+            needle = nm.group(1).strip("`\"'.,;:")
+            if needle:
+                cnt = _count_lines_containing(path, needle)
+                return _ret(
+                    f"W pliku {rel_disp} jest {cnt} linii zawierających "
+                    f"tekst {needle!r}.")
+
+    # Modification time.
+    if "ostatni" in low and ("modyfik" in low or "zmien" in low or "modified" in low):
+        ts = path.stat().st_mtime
+        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+        tz = time.strftime("%Z", time.localtime(ts))
+        return _ret(f"Plik {rel_disp} ostatnio zmieniono: {when} {tz}.")
+
+    # Line count (wc -l semantics).
+    if "ile linii" in low or "how many lines" in low:
+        cnt = _count_newlines(path)
+        return _ret(f"Plik {rel_disp} ma {cnt} linii.")
+    return None
+
+
 def _heartbeat_context_line() -> str:
     try:
         if HEARTBEAT_PATH.exists():
@@ -1015,7 +1156,8 @@ def _heartbeat_context_line() -> str:
             sw = _read_switches()
             cap_hints = [
                 "Self-check is available: when the user asks about your own state, capabilities, gaps or what is not working, reply ONLY with [[SELFCHECK:]] so the system answers from live probes instead of guessing.",
-                "Promotion gate: when the user asks about new tools/experiments awaiting promotion, or asks you to test one, reply ONLY with [[PROMOTE: list]] or [[PROMOTE: ask-test <id>]]. Never test or promote anything without the user's explicit permission in this conversation."
+                "Promotion gate: when the user asks about new tools/experiments awaiting promotion, or asks you to test one, reply ONLY with [[PROMOTE: list]] or [[PROMOTE: ask-test <id>]]. Never test or promote anything without the user's explicit permission in this conversation.",
+                "Simple file facts (line counts, occurrence counts, modification times, file counts in a directory, recent commit titles, free disk space) are answered automatically by local read-only tools before you see the message, with exact numbers. If you are ever asked to count/check such a fact and no tool result is present, NEVER guess numbers: reply ONLY with [[DO: <precise read-only command, e.g. wc -l tools/x.py or grep -c NEEDLE tools/x.py>]]. Pure arithmetic and clock arithmetic: compute directly, never claim you had to look something up."
             ]
             if sw.get("subagent_worker", False):
                 cap_hints.append(
@@ -2823,6 +2965,10 @@ def _handle_chat(text: str) -> dict:
                            {"label": "Nie", "text": "nie"}]}
         _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
+    _local_res = _handle_local_readonly_query(stripped)
+    if _local_res is not None:
+        _append_chat_history(stripped, _local_res.get("reply") or "", _local_res.get("model"))
+        return _local_res
     from gui import chat as gui_chat
     from tools import runner as _runner
     t0 = time.monotonic()
