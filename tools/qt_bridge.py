@@ -32,6 +32,8 @@ MEMORIES_PATH = BASE / "self" / "memories.json"
 HEARTBEAT_PATH = BASE / "self" / "system_heartbeat.json"
 CHAT_HISTORY_PATH = BASE / "self" / "qt_chat_history.json"
 PENDING_OFFER_PATH = BASE / "self" / "pending_offer.json"
+AUTONOMY_CHECKPOINT_PATH = BASE / "self" / "autonomy_checkpoint.json"
+_LAST_CHAT_ACTIVITY_TS = 0.0
 SCHEDULE_PATH = BASE / "self" / "schedule.json"
 TASKS_PATH = BASE / "self" / "tasks.md"
 VOICES_DIR = BASE / "voices"
@@ -815,6 +817,69 @@ def _is_gibberish_short(text: str) -> bool:
         return False
     return t.lower().strip(".,!?") not in {
         "nie", "stop", "dalej", "czekaj", "halo", "hej", "cześć", "witaj"}
+
+
+def _user_recently_present(minutes: float = 10.0) -> bool:
+    return _LAST_CHAT_ACTIVITY_TS > 0 and (time.time() - _LAST_CHAT_ACTIVITY_TS) < minutes * 60
+
+
+def _load_autonomy_checkpoint() -> dict:
+    try:
+        data = json.loads(AUTONOMY_CHECKPOINT_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_autonomy_checkpoint(data: dict) -> None:
+    try:
+        AUTONOMY_CHECKPOINT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        AUTONOMY_CHECKPOINT_PATH.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _autonomy_checkpoint_decision(text: str):
+    """'continue' / 'stop' when a checkpoint is awaiting and the user's
+    short reply clearly answers it, else None."""
+    if (_load_autonomy_checkpoint().get("status") or "") != "awaiting":
+        return None
+    low = (text or "").strip().lower()
+    if any(w in low for w in ("stop", "zatrzymaj", "nie kontynuuj", "przestań", "przestan")) \
+            or low in ("nie", "nie teraz", "anuluj"):
+        return "stop"
+    if _is_short_affirmation(text) or "kontynuuj" in low:
+        return "continue"
+    return None
+
+
+def _autonomy_ask_user(consec_failures: int) -> bool:
+    """Checkpoint before continuing after failures while the user is present.
+
+    Asks in chat (pending offer + terminal line) and waits up to 10 min
+    for a decision; timeout means the user stepped away, so we proceed.
+    Returns True to continue the loop, False when the user said stop.
+    """
+    _write_autonomy_checkpoint({"status": "awaiting", "ts": time.time(),
+                                "after_failures": consec_failures})
+    _save_pending_offer(
+        f"Kontynuować autonomię po {consec_failures} porażka(-ach) z rzędu? "
+        "Napisz: tak, kontynuuj — albo: nie/stop, żeby ją zatrzymać.", "")
+    _emit({"ok": True, "cmd": "term_line",
+           "line": f"Autonomia czeka na Twoją decyzję w czacie (kontynuować po {consec_failures} porażkach?)..."})
+    deadline = time.time() + 600
+    while time.time() < deadline:
+        status = _load_autonomy_checkpoint().get("status") or ""
+        if status == "continue":
+            _write_autonomy_checkpoint({"status": "cleared", "ts": time.time()})
+            return True
+        if status == "stop":
+            _write_autonomy_checkpoint({"status": "cleared", "ts": time.time()})
+            return False
+        time.sleep(2)
+    _write_autonomy_checkpoint({"status": "cleared", "ts": time.time()})
+    return True
 
 
 def _handle_clear_chat() -> dict:
@@ -2439,7 +2504,9 @@ def _handle_self_check(task_text: str = "") -> dict:
 
 
 def _handle_chat(text: str) -> dict:
+    global _LAST_CHAT_ACTIVITY_TS
     stripped = (text or "").strip()
+    _LAST_CHAT_ACTIVITY_TS = time.time()
     sw_now = _read_switches()
     _low = stripped.lower()
     if _low.startswith(("/selfcheck", "/self-check")) or any(
@@ -2472,6 +2539,22 @@ def _handle_chat(text: str) -> dict:
             pass
         res = {"ok": True, "cmd": "chat", "reply": f"Zapamiętałam poprawkę: {_corr}",
                "model": "lessons", "rule_only": True, "latency_ms": 0.0}
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
+        return res
+    _ckpt = _autonomy_checkpoint_decision(stripped)
+    if _ckpt == "continue":
+        _write_autonomy_checkpoint({"status": "continue", "ts": time.time()})
+        res = {"ok": True, "cmd": "chat", "reply": "Kontynuuję autonomię.",
+               "model": "autonomy-gate", "rule_only": True, "latency_ms": 0.0}
+        _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
+        return res
+    if _ckpt == "stop":
+        _write_autonomy_checkpoint({"status": "stop", "ts": time.time()})
+        _clear_pending_offer()
+        _handle_set_switch("autonomous_loop", False)
+        res = {"ok": True, "cmd": "chat",
+               "reply": "Zatrzymuję autonomię — nie kontynuuję po porażkach. Możesz ją włączyć ponownie przełącznikiem w GUI.",
+               "model": "autonomy-gate", "rule_only": True, "latency_ms": 0.0}
         _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     if _low in ("nie", "nie teraz", "anuluj", "nie, dziękuję", "nie dziekuje"):
@@ -2959,6 +3042,10 @@ def _autonomous_worker() -> None:
             _paused, _remain_s = auto_loop.autonomy_pause_remaining()
             if _paused:
                 continue
+            _consec_now = int(auto_loop.autonomy_health().get("consecutive_failures") or 0)
+            if _consec_now >= 1 and _user_recently_present():
+                if not _autonomy_ask_user(_consec_now):
+                    continue
             if _CHAT_BUSY or _MIC_BUSY:
                 continue
             step += 1
