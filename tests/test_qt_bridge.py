@@ -652,6 +652,39 @@ def _goose_sequence_popen(outputs, calls):
     return FakePopenSeq
 
 
+def test_web_search_retries_variants_when_first_empty(
+        isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    isolated_paths["switches"].write_text(json.dumps({"browser_web": True}), encoding="utf-8")
+    calls = []
+
+    def fake_search(query, max_hits=6):
+        calls.append(query)
+        if len(calls) == 1:
+            return [], "none"
+        return ([{"title": "MCP spec", "snippet": "versions",
+                  "url": "https://modelcontextprotocol.io/specification/2025-06-18"}],
+                "variant")
+
+    monkeypatch.setattr(qb, "_agent_web_search", fake_search)
+    resp = qb._handle_web_read("kiedy opublikowano pierwszą specyfikację MCP")
+    assert len(calls) == 2
+    assert "official" in calls[1]
+    assert "modelcontextprotocol.io" in resp["reply"]
+
+
+def test_web_search_all_variants_empty_is_honest_error(
+        isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    isolated_paths["switches"].write_text(json.dumps({"browser_web": True}), encoding="utf-8")
+    monkeypatch.setattr(qb, "_agent_web_search", lambda q, max_hits=6: ([], "none"))
+    resp = qb._handle_web_read("xyzzy nieistniejące zapytanie")
+    assert "Web search error" in resp["reply"]
+    assert "tried" in resp["reply"]
+    # variants helper: deduped, <=3, starts with the normalized query
+    vs = qb._web_search_variants("when was MCP first published official")
+    assert vs[0].startswith("when was MCP")
+    assert len(vs) == len(set(vs)) <= 3
+
+
 def test_local_readonly_queries_answer_from_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import os as _os
     import time as _time

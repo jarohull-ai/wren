@@ -1904,6 +1904,34 @@ def _fetch_url_content(url: str, max_chars: int = 3200) -> tuple[str, str, str]:
     return "playwright", title, snippet
 
 
+def _web_search_variants(query: str) -> list[str]:
+    """Original query plus up to two fallbacks for an empty first search."""
+    q = _normalize_search_query(query)
+    variants = [q]
+    low = q.lower()
+    if "official" not in low and "oficjal" not in low:
+        variants.append(q + " official")
+    stop = {"kiedy", "gdzie", "jak", "jaka", "jaki", "jakie", "czy", "podaj",
+            "wyszukaj", "znajdź", "znajdz", "opublikowano", "opublikowano",
+            "pierwszą", "pierwsza", "w", "na", "i", "oraz", "the", "when",
+            "what", "is", "was", "were", "did", "does", "a", "an", "of", "to"}
+    keywords = [w for w in _re_tokens(q) if w.lower() not in stop]
+    if len(keywords) >= 2:
+        kw = " ".join(keywords)
+        if kw.lower() != low:
+            variants.append(kw)
+    out: list[str] = []
+    for v in variants:
+        if v and v not in out:
+            out.append(v)
+    return out[:3]
+
+
+def _re_tokens(text: str) -> list[str]:
+    import re as _re
+    return _re.findall(r"[^\s,.;:!?()\[\]\"']+", text or "")
+
+
 def _handle_web_read(arg: str) -> dict:
     sw = _read_switches()
     if not sw.get("browser_web", False):
@@ -1933,19 +1961,29 @@ def _handle_web_read(arg: str) -> dict:
     else:
         search_q = _normalize_search_query(q)
         print(json.dumps({"ok": True, "cmd": "term_line", "line": f"→ Searching: {search_q}"}, ensure_ascii=False), flush=True)
-        try:
-            hits, src_label = _agent_web_search(search_q, max_hits=6)
-            if hits:
-                lines = [f"- **{h.get('title', '')}**: {h.get('snippet', '')} ({h.get('url', '')})" for h in hits]
-                print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Found {len(hits)} results ({src_label})"}, ensure_ascii=False), flush=True)
-                reply = f"**[Web Search · {q}]**\n\n" + "\n".join(lines)
-            else:
-                err = "No relevant search results returned."
-                print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ {err}"}, ensure_ascii=False), flush=True)
-                reply = f"[Web search error] {err}"
-        except Exception as exc:
-            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ Error: {exc}"}, ensure_ascii=False), flush=True)
-            reply = f"[Web search error] {exc}"
+        # Empty first search: retry with alternate phrasings before giving
+        # up (honest "not found" only after every variant comes back empty).
+        hits, src_label, tried = [], "", []
+        for _variant in _web_search_variants(search_q):
+            tried.append(_variant)
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"→ Searching: {_variant}"}, ensure_ascii=False), flush=True)
+            try:
+                _h, _lab = _agent_web_search(_variant, max_hits=6)
+            except Exception:
+                _h, _lab = [], ""
+            if _h:
+                hits, src_label = _h, _lab
+                break
+        if hits:
+            lines = [f"- **{h.get('title', '')}**: {h.get('snippet', '')} ({h.get('url', '')})" for h in hits]
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✓ Found {len(hits)} results ({src_label})"}, ensure_ascii=False), flush=True)
+            reply = f"**[Web Search · {q}]**\n\n" + "\n".join(lines)
+        else:
+            err = ("No relevant search results returned "
+                   f"(tried {len(tried)} quer{'y' if len(tried) == 1 else 'ies'}: "
+                   + "; ".join(tried) + ").")
+            print(json.dumps({"ok": True, "cmd": "term_line", "line": f"✗ {err}"}, ensure_ascii=False), flush=True)
+            reply = f"[Web search error] {err}"
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
     print(json.dumps({"ok": True, "cmd": "term_done", "rc": 0, "latency_ms": dt_ms}, ensure_ascii=False), flush=True)
     return {"ok": True, "cmd": "chat", "reply": reply, "model": "browser", "rule_only": True, "latency_ms": dt_ms}
