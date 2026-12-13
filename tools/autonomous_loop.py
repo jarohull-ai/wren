@@ -801,6 +801,14 @@ def _run_one_cycle_inner(
             lessons_block = f"Lessons learned from past outcomes (apply them; do not repeat failed patterns):\n{_ls}\n\n"
     except Exception:
         lessons_block = ""
+    workflow_block = ""
+    try:
+        from tools import workflow_memory as _wf
+        _ws = _wf.summarize_workflows()
+        if _ws:
+            workflow_block = f"Workflow effectiveness from past episodes (prefer proven workflows; avoid weak ones without changing method):\n{_ws}\n\n"
+    except Exception:
+        workflow_block = ""
     rollover_block = (
         "MILESTONE ROLLOVER REQUIRED: Every item in the current active plan is ALREADY `[x]`! "
         "Do NOT keep the old completed checklist. In PLAN:, write a BRAND NEW 3-5 item engineering checklist "
@@ -814,6 +822,7 @@ def _run_one_cycle_inner(
         f"{rollover_block}"
         f"{journal_block}"
         f"{lessons_block}"
+        f"{workflow_block}"
         f"REAL disk ground truth (verified right now):\n{ground_truth_before}\n\n"
         "Rules:\n"
         "1. Pick the FIRST unchecked `[ ]` item from the plan and execute ONE concrete, verifiable step (write full production code, write real edge-case tests, run targeted pytest/benchmarks, or research).\n"
