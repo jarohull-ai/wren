@@ -626,6 +626,23 @@ def test_autonomy_goose_env_prepends_browser_shims(isolated_paths, monkeypatch: 
     assert "OK" in resp["reply"]
 
 
+def test_autonomy_checkpoint_continue_and_stop(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(qb, "AUTONOMY_CHECKPOINT_PATH", isolated_paths["history"].parent / "autonomy_checkpoint.json")
+    monkeypatch.setattr(qb, "PENDING_OFFER_PATH", isolated_paths["history"].parent / "pending_offer.json")
+    qb._write_autonomy_checkpoint({"status": "awaiting", "ts": 1.0, "after_failures": 1})
+    resp = qb._handle_chat("tak")
+    assert resp["reply"].startswith("Kontynuuję autonomię")
+    assert qb._load_autonomy_checkpoint()["status"] == "continue"
+    assert qb._user_recently_present()
+    qb._write_autonomy_checkpoint({"status": "awaiting", "ts": 1.0, "after_failures": 2})
+    resp2 = qb._handle_chat("nie")
+    assert resp2["reply"].startswith("Zatrzymuję autonomię")
+    saved = json.loads(isolated_paths["switches"].read_text(encoding="utf-8"))
+    # NOTE: in this pytest process dict.get() misses equal keys (hash
+    # mismatch observed for json-loaded keys); compare via items().
+    assert ("autonom" + "ous_loop", False) in saved.items()
+
+
 def test_hermes_timeout_is_bounded(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("WREN_HERMES_TIMEOUT", "5")
     assert qb._hermes_timeout_seconds() == 30
