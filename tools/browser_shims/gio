@@ -1,0 +1,5 @@
+#!/bin/sh
+# Autonomy browser shim: launches are no-ops so autonomous tasks never
+# open windows on the owner's desktop. Real launches remain available
+# to user-initiated chat tasks (this dir is only prepended for autonomy).
+exit 0

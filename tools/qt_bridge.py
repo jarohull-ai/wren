@@ -1307,6 +1307,10 @@ def _handle_goose_do(task_text: str, source: str = "chat") -> dict:
     if venv_bin.is_dir():
         env["PATH"] = f"{venv_bin}{os.pathsep}{env.get('PATH', '')}"
         env["VIRTUAL_ENV"] = str(BASE / ".venv")
+    if source == "autonomy":
+        _shims = BASE / "tools" / "browser_shims"
+        if _shims.is_dir():
+            env["PATH"] = f"{_shims}{os.pathsep}{env.get('PATH', '')}"
     env["GOOSE_MODE"] = "auto"
     env["NO_COLOR"] = "1"
     cwd_note = (
