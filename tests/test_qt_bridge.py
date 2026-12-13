@@ -549,6 +549,34 @@ def test_promotion_failed_test_asks_fix_permission(isolated_paths, monkeypatch: 
     assert pg.load_state()["candidates"]["ingestion-benchmark"]["status"] == "awaiting_fix_permission"
 
 
+def test_pending_choices_and_refusal_cancels_gate(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    from tools import promotion_gate as pg
+    monkeypatch.setattr(pg, "STATE_PATH", isolated_paths["history"].parent / "promotion_state.json")
+    pg.ask_test("ingestion-benchmark")
+    choices = qb._pending_choices()
+    assert choices[0] == {"label": "Tak, testuj", "text": "tak, testuj ingestion-benchmark"}
+    assert choices[1] == {"label": "Nie", "text": "nie"}
+    resp = qb._handle_chat("nie")
+    assert "nie kontynuuję" in resp["reply"]
+    assert pg.load_state()["candidates"]["ingestion-benchmark"]["status"] == "detected"
+
+
+def test_main_chat_return_includes_pending_choices(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    import gui.chat as gui_chat
+    from tools import promotion_gate as pg
+    monkeypatch.setattr(pg, "STATE_PATH", isolated_paths["history"].parent / "promotion_state.json")
+    monkeypatch.setattr(qb, "PENDING_OFFER_PATH", isolated_paths["history"].parent / "pending_offer.json")
+    monkeypatch.setattr(qb, "_heartbeat_context_line", lambda: "")
+    monkeypatch.setattr(qb, "_vault_rag_context", lambda q: "")
+    monkeypatch.setattr(qb, "_working_memory_context", lambda: "")
+    monkeypatch.setattr(gui_chat, "chat_turn",
+                        lambda text: {"ok": True, "reply": "Czy chcesz, żebym utworzył plik memory.json?",
+                                      "model": "test", "rule_only": False})
+    resp = qb._handle_chat("cześć")
+    assert resp["choices"][0]["text"] == "tak, zrób"
+    assert resp["choices"][1]["text"] == "nie"
+
+
 def test_hermes_timeout_is_bounded(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("WREN_HERMES_TIMEOUT", "5")
     assert qb._hermes_timeout_seconds() == 30

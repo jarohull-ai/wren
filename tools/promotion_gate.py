@@ -296,6 +296,22 @@ def ask_fix(cid: str, base: Path = BASE) -> dict:
     return {"ok": True, "candidate": find_candidate(cid, base), "status": entry["status"]}
 
 
+def cancel_pending(cid: str) -> dict:
+    """User declined the pending step in chat: roll the candidate back
+    to the last stable status so it can be asked about again later."""
+    state = load_state()
+    status = _entry(state, cid).get("status") or ""
+    back = {
+        "awaiting_test_permission": "detected",
+        "awaiting_promotion_permission": "tested_ok",
+        "awaiting_fix_permission": "tested_failed",
+    }.get(status)
+    if not back:
+        return {"ok": False, "error": f"'{cid}' nie czeka na żadną zgodę (status: {status or 'detected'})."}
+    entry = _set_status(state, cid, back, "Anulowano przez użytkownika w czacie.")
+    return {"ok": True, "status": entry["status"]}
+
+
 def approve_and_fix(cid: str, fix_fn=None, base: Path = BASE, timeout: int = 180, runner=None) -> dict:
     state = load_state()
     if _entry(state, cid).get("status") != "awaiting_fix_permission":

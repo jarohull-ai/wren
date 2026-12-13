@@ -28,6 +28,7 @@ class WrenModel : public DashboardModel {
     Q_PROPERTY(QString vaultPath READ vaultPath NOTIFY stateChanged)
     Q_PROPERTY(bool micListening READ micListening NOTIFY stateChanged)
     Q_PROPERTY(QString lastReply READ lastReply NOTIFY replyReceived)
+    Q_PROPERTY(QVariantList lastChoices READ lastChoices NOTIFY replyReceived)
     Q_PROPERTY(QUrl avatarWelcomeUrl READ avatarWelcomeUrl CONSTANT)
     Q_PROPERTY(QUrl avatarIdleUrl READ avatarIdleUrl CONSTANT)
     Q_PROPERTY(QUrl avatarTalkingUrl READ avatarTalkingUrl CONSTANT)
@@ -71,6 +72,7 @@ public:
     QString vaultPath() const { return m_vaultPath; }
     bool micListening() const { return m_micListening; }
     QString lastReply() const { return m_lastReply; }
+    QVariantList lastChoices() const { return m_lastChoices; }
     QUrl avatarWelcomeUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_welcome.gif")); }
     QUrl avatarIdleUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_idle.gif")); }
     QUrl avatarTalkingUrl() const { return QUrl::fromLocalFile(QDir(m_root).filePath("ui_qt/assets/avatar_talking.gif")); }
@@ -160,7 +162,7 @@ public:
 
 signals:
     void stateChanged();
-    void replyReceived(const QString &reply);
+    void replyReceived(const QString &reply, const QVariantList &choices);
     void historyLoaded(const QVariantList &messages);
     void termStarted(const QString &task);
     void termLine(const QString &line);
@@ -185,7 +187,8 @@ private:
                     if (m_busy) {
                         m_busy = false;
                         m_lastReply = tr("[Error] Wren bridge exited unexpectedly.");
-                        emit replyReceived(m_lastReply);
+                        m_lastChoices.clear();
+                        emit replyReceived(m_lastReply, m_lastChoices);
                     }
                 }, Qt::UniqueConnection);
         m_proc.start(py, {script});
@@ -255,8 +258,15 @@ private:
                     reply = tr("[Error] Empty response from Wren.");
             }
             m_lastReply = reply;
+            m_lastChoices.clear();
+            for (const QJsonValue &cv : o.value("choices").toArray()) {
+                const QJsonObject co = cv.toObject();
+                if (!co.isEmpty())
+                    m_lastChoices.append(QVariantMap{{"label", co.value("label").toString()},
+                                                      {"text", co.value("text").toString()}});
+            }
             m_lastChatMs = o.value("latency_ms").toDouble();
-            emit replyReceived(m_lastReply);
+            emit replyReceived(m_lastReply, m_lastChoices);
             return;
         }
         if (cmd != "heartbeat") return;
@@ -404,6 +414,7 @@ private:
     QString m_vaultPath;
     bool m_micListening = false;
     QString m_lastReply;
+    QVariantList m_lastChoices;
     double m_lastChatMs = 0.0;
     bool m_busy = false;
     bool m_hasAlerts = false;

@@ -39,14 +39,14 @@ ApplicationWindow {
             for (var i = 0; i < messages.length; ++i) {
                 var m = messages[i]
                 if (m && m.who && m.text)
-                    chatLog.append({ who: String(m.who), text: String(m.text) })
+                    chatLog.append({ who: String(m.who), text: String(m.text), choices: [] })
             }
             if (chatLog.count > 0)
                 chatList.positionViewAtEnd()
         }
-        function onReplyReceived(reply) {
+        function onReplyReceived(reply, choices) {
             chatSending = false
-            chatLog.append({ who: "Wren", text: reply })
+            chatLog.append({ who: "Wren", text: reply, choices: choices || [] })
             chatList.positionViewAtEnd()
         }
         function onTermStarted(task) {
@@ -70,7 +70,7 @@ ApplicationWindow {
         function onSttReceived(text, autoSend) {
             if (!text || !text.trim().length) return
             if (autoSend && !chatSending) {
-                chatLog.append({ who: "You", text: text.trim() })
+                chatLog.append({ who: "You", text: text.trim(), choices: [] })
                 chatList.positionViewAtEnd()
                 chatSending = true
                 feed.sendChat(text.trim())
@@ -291,6 +291,7 @@ ApplicationWindow {
                                 id: bubble
                                 required property string who
                                 required property string text
+                                required property var choices
                                 width: chatList.width
                                 implicitHeight: msgCol.implicitHeight + 20
                                 radius: 12
@@ -330,6 +331,27 @@ ApplicationWindow {
                                         font.pixelSize: 14
                                         wrapMode: TextEdit.Wrap
                                         Layout.fillWidth: true
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        visible: bubble.choices && bubble.choices.length > 0
+                                        Repeater {
+                                            model: bubble.choices || []
+                                            delegate: Button {
+                                                required property var modelData
+                                                text: modelData.label || modelData.text
+                                                onClicked: {
+                                                    var t = modelData.text
+                                                    if (!t || win.chatSending) return
+                                                    chatLog.append({ who: "You", text: t, choices: [] })
+                                                    chatList.positionViewAtEnd()
+                                                    win.chatSending = true
+                                                    feed.sendChat(t)
+                                                }
+                                            }
+                                        }
+                                        Item { Layout.fillWidth: true }
                                     }
                                 }
                             }
@@ -375,7 +397,7 @@ ApplicationWindow {
                                 onClicked: {
                                     var q = chatInput.text.trim()
                                     var cmd = q.length ? ("/screen " + q) : "/screen"
-                                    chatLog.append({ who: "You", text: cmd })
+                                    chatLog.append({ who: "You", text: cmd, choices: [] })
                                     chatList.positionViewAtEnd()
                                     chatInput.text = ""
                                     chatSending = true
@@ -399,7 +421,7 @@ ApplicationWindow {
                                 onClicked: {
                                     var t = chatInput.text.trim()
                                     if (!t.length) return
-                                    chatLog.append({ who: "You", text: t })
+                                    chatLog.append({ who: "You", text: t, choices: [] })
                                     chatList.positionViewAtEnd()
                                     chatInput.text = ""
                                     chatSending = true

@@ -2186,13 +2186,42 @@ def _promotion_approval(text: str):
     return None
 
 
+def _pending_choices() -> list:
+    """Clickable quick-reply choices for the GUI, from live pending state.
+
+    Gate consents take precedence (exact consent phrases as text);
+    otherwise a saved pending offer offers Tak/Nie.
+    """
+    choices = []
+    try:
+        from tools import promotion_gate as _pg
+        for p in _pg.pending_permissions():
+            cid, st = p["id"], p["status"]
+            _map = {
+                "awaiting_test_permission": ("Tak, testuj", f"tak, testuj {cid}"),
+                "awaiting_promotion_permission": ("Tak, awansuj", f"tak, awansuj {cid}"),
+                "awaiting_fix_permission": ("Tak, popraw", f"tak, popraw {cid}"),
+            }
+            if st in _map:
+                _label, _text = _map[st]
+                choices.append({"label": _label, "text": _text})
+                choices.append({"label": "Nie", "text": "nie"})
+                break
+    except Exception:
+        pass
+    if not choices and _load_pending_offer():
+        choices = [{"label": "Tak, zrób to", "text": "tak, zrób"},
+                   {"label": "Nie", "text": "nie"}]
+    return choices
+
+
 def _handle_promotion(arg: str = "") -> dict:
     """Promotion-gate chat commands. Nothing is tested or promoted
     without the owner's explicit permission in this conversation."""
     from tools import promotion_gate as _pg
 
     def _ret(reply):
-        return {"ok": True, "cmd": "chat", "reply": reply,
+        return {"ok": True, "cmd": "chat", "reply": reply, "choices": _pending_choices(),
                 "model": "promotion-gate", "rule_only": True, "latency_ms": 0.0}
 
     raw = (arg or "").strip()
@@ -2373,6 +2402,7 @@ def _handle_chat(text: str) -> dict:
         )
         if _analysis:
             res = {**res, "reply": _analysis}
+        res = {**res, "choices": _pending_choices()}
         _append_chat_history(stripped, res.get("reply") or "",
                              "self-check + model czatu" if _analysis else res.get("model"))
         return res
@@ -2391,6 +2421,27 @@ def _handle_chat(text: str) -> dict:
                "model": "lessons", "rule_only": True, "latency_ms": 0.0}
         _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
+    if _low in ("nie", "nie teraz", "anuluj", "nie, dziękuję", "nie dziekuje"):
+        _pends = []
+        try:
+            from tools import promotion_gate as _pg
+            _pends = _pg.pending_permissions()
+        except Exception:
+            _pends = []
+        if _pends:
+            _cid = _pends[0]["id"]
+            _cancel = _pg.cancel_pending(_cid)
+            res = {"ok": True, "cmd": "chat",
+                   "reply": f"Rozumiem — nie kontynuuję. '{_cid}' cofam do stanu: {_cancel.get('status')}. Możesz wrócić do tego tematu w każdej chwili.",
+                   "model": "promotion-gate", "rule_only": True, "latency_ms": 0.0}
+            _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
+            return res
+        if _load_pending_offer():
+            _clear_pending_offer()
+            res = {"ok": True, "cmd": "chat", "reply": "Dobrze, odpuszczam tamtą propozycję.",
+                   "model": "pending-gate", "rule_only": True, "latency_ms": 0.0}
+            _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
+            return res
     _promo = _promotion_approval(stripped)
     if _promo:
         _act, _cid = _promo
@@ -2505,7 +2556,9 @@ def _handle_chat(text: str) -> dict:
                "reply": (f"Nie usłyszałam pewnie tego, co powiedziałeś (\"{stripped}\").\n"
                          f"Chodziło Ci o moją ostatnią propozycję: {_pending_now.get('question', '')[-300:]}\n"
                          "Powtórz proszę krótko — na przykład „tak, zrób”."),
-               "model": "pending-gate", "rule_only": True, "latency_ms": 0.0}
+               "model": "pending-gate", "rule_only": True, "latency_ms": 0.0,
+               "choices": [{"label": "Tak, zrób to", "text": "tak, zrób"},
+                           {"label": "Nie", "text": "nie"}]}
         _append_chat_history(stripped, res.get("reply") or "", res.get("model"))
         return res
     from gui import chat as gui_chat
@@ -2655,6 +2708,7 @@ def _handle_chat(text: str) -> dict:
         "ok": bool(res.get("ok")),
         "cmd": "chat",
         "reply": reply,
+        "choices": _pending_choices(),
         "model": res.get("model") or "",
         "rule_only": bool(res.get("rule_only")),
         "latency_ms": dt_ms,
