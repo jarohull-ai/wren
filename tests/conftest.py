@@ -30,12 +30,9 @@ import sys
 
 import pytest
 
-# These are local, untracked experiments. Keep them available for their
-# owners, but do not let placeholder imports break the tracked suite.
-collect_ignore = [
-    "test_data_pipeline_integration.py",
-    "test_memory_indexer_async.py",
-]
+# (collect_ignore emptied 2026-12-13: the data-pipeline placeholder file
+# was removed, and test_memory_indexer_async.py is real/promoted now.)
+collect_ignore = []
 
 
 @pytest.fixture(autouse=True)

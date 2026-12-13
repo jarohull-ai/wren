@@ -373,11 +373,23 @@ def _launch_plain_browser(browser, launcher=None):
                                "computer — is it installed? Wren "
                                "cannot open a browser that is not "
                                "there." % name)}
+        cmd = [exe]
+        if name in ("chromium", "brave"):
+            # A dedicated throwaway profile forces a separate browser
+            # instance instead of delegating the launch to the user's
+            # already-running Chromium (which would pop blank windows
+            # into their session).
+            profile = BASE / "self" / "browser-profiles" / name
+            try:
+                profile.mkdir(parents=True, exist_ok=True)
+                cmd.append(f"--user-data-dir={profile}")
+            except Exception:
+                pass
         if launcher is not None:
-            launcher([exe])
+            launcher(cmd)
         else:
             subprocess.Popen(
-                [exe], stdout=subprocess.DEVNULL,
+                cmd, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL)
         return {"ok": True, "browser": name}
     except OSError as e:

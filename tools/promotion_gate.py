@@ -50,21 +50,13 @@ CANDIDATES = [
         "keywords": ["lab-thresholds", "thresholds", "progowe", "lab"],
     },
     {
-        "id": "data-pipeline-tests",
-        "name": "Testy integracyjne potoku danych",
-        "paths": ["tests/test_data_pipeline_integration.py"],
-        "tests": ["tests/test_data_pipeline_integration.py"],
-        "promote_map": [("tests/test_data_pipeline_integration.py", "tests/test_data_pipeline_integration.py")],
-        "keywords": ["data-pipeline", "pipeline", "potoku", "danych"],
-    },
-    {
-        "id": "mini-agi-analyzer",
-        "name": "Analizator mini-AGI (workbench)",
-        "paths": ["workbench/mini_agi_analyzer.py", "workbench/test_self_improvement.py"],
-        "tests": ["workbench/test_self_improvement.py"],
-        "promote_map": [("workbench/mini_agi_analyzer.py", "tools/mini_agi_analyzer.py"),
-                        ("workbench/test_self_improvement.py", "tests/test_self_improvement.py")],
-        "keywords": ["mini-agi", "mini agi", "analizator", "samomodyfikacji"],
+        "id": "lab-edge-cases-tests",
+        "name": "Testy edge-cases MemoryIndexer z laba",
+        "paths": ["workbench/wren-lab/tests/test_memory_indexer_edge_cases.py"],
+        "tests": ["workbench/wren-lab/tests/test_memory_indexer_edge_cases.py"],
+        "promote_map": [("workbench/wren-lab/tests/test_memory_indexer_edge_cases.py",
+                         "tests/test_memory_indexer_edge_cases.py")],
+        "keywords": ["lab-edge-cases", "edge-cases", "edge cases"],
     },
 ]
 
