@@ -157,6 +157,30 @@ class TestGuardUngrounded:
         assert "Moving Pictures is your favourite album" in out
         assert "18:53" not in out
 
+    def test_tool_tag_with_quoted_code_passes_verbatim(self):
+        # Regression (2026-12-13): a [[DO:]] heredoc payload was eaten
+        # by the title fallback, so file-creation tasks never executed.
+        reply = ("[[DO: cat << 'EOF' > tests/test_x.py\n"
+                 "from curriculum.calc import add\n\n"
+                 "def test_add():\n    assert add(2, 3) == 5\nEOF\n]]")
+        out, fired, findings = ig.guard_ungrounded(
+            reply, "Create tests/test_x.py with a test for add.",
+            [TODAY], False)
+        assert not fired
+        assert out == reply
+
+    def test_prose_around_tool_tag_still_guarded(self):
+        reply = ("The sunset is 18:53 today. "
+                 "[[DO: cat << 'EOF' > tests/test_x.py\n"
+                 "from curriculum.calc import add\nEOF\n]]")
+        out, fired, findings = ig.guard_ungrounded(
+            reply, "Tell me about the sunset and create the test file.",
+            [TODAY, MEMORY], False)
+        assert fired
+        assert "18:53" not in out
+        assert "[[DO: cat << 'EOF' > tests/test_x.py" in out
+        assert "from curriculum.calc import add" in out
+
     def test_never_raises(self):
         out, fired, findings = ig.guard_ungrounded(
             None, None, None, False)

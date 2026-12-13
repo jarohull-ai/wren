@@ -726,26 +726,40 @@ def guard_ungrounded(reply, user_text, grounded_texts, lookup_ran,
         if lookup_text:
             grounded.append(_norm_value(lookup_text))
         findings = []
-        out = []
-        for sentence in _split_sentences(reply):
-            kind = None
-            claim = None
-            for spec in _find_specifics(sentence):
-                if not _value_grounded(spec["value"], grounded):
-                    kind, claim = spec["kind"], spec["span"]
-                    break
-            if kind is None and not lookup_ran:
-                for pattern in _LOOKUP_CLAIM_RES:
-                    m = pattern.search(sentence)
-                    if m:
-                        kind, claim = "lookup", m.group(0)
+        out_parts = []
+        # Tool tags ([[DO: ...]], [[WEB: ...]], ...) are machine
+        # instructions for the agent loop, not owner-facing claims.
+        # Their payloads routinely contain quoted code, heredocs and
+        # "from X import Y" lines that look like ungrounded titles to
+        # _find_specifics; replacing such a "sentence" destroyed the
+        # tag before it could execute (guard-firings log, 2026-12-13:
+        # file-creation DO tags replaced by the title fallback).
+        # Guard only the plain prose segments; tags pass verbatim.
+        for part in re.split(r"(\[\[.*?\]\])", str(reply or ""), flags=re.S):
+            if part.startswith("[[") and part.endswith("]]"):
+                out_parts.append(part)
+                continue
+            seg_out = []
+            for sentence in _split_sentences(part):
+                kind = None
+                claim = None
+                for spec in _find_specifics(sentence):
+                    if not _value_grounded(spec["value"], grounded):
+                        kind, claim = spec["kind"], spec["span"]
                         break
-            if kind is None:
-                out.append(sentence)
-            else:
-                findings.append({"kind": kind, "claim": claim,
-                                 "sentence": sentence})
-                out.append(_UNGROUNDED_FALLBACKS[kind])
+                if kind is None and not lookup_ran:
+                    for pattern in _LOOKUP_CLAIM_RES:
+                        m = pattern.search(sentence)
+                        if m:
+                            kind, claim = "lookup", m.group(0)
+                            break
+                if kind is None:
+                    seg_out.append(sentence)
+                else:
+                    findings.append({"kind": kind, "claim": claim,
+                                     "sentence": sentence})
+                    seg_out.append(_UNGROUNDED_FALLBACKS[kind])
+            out_parts.append(" ".join(seg_out))
         if not findings:
             return reply, False, []
         if log_path:
@@ -763,7 +777,7 @@ def guard_ungrounded(reply, user_text, grounded_texts, lookup_ran,
                             ensure_ascii=False) + "\n")
             except Exception:
                 pass
-        return " ".join(out), True, findings
+        return "".join(out_parts), True, findings
     except Exception:
         return reply, False, []
 
