@@ -272,3 +272,93 @@ def pytest_collection_modifyitems(items):
                     item.add_marker(pytest.mark.xfail(reason=reason, strict=False))
                 break
 # === END CORE-TESTS QUARANTINE ===
+
+# === STATE ISOLATION (2026-12-13) ===
+# Tests must never read/write the real self/ state or the real Obsidian
+# Vault: chat/dialogue tests polluted dialogue_state.json with fixture
+# data and order-dependent suite failures came from shared state.
+# Layer 1: point known module path constants at per-test tmp copies
+# (seeded from the real files so read-dependent tests see the same data).
+# Layer 2: snapshot/restore small top-level files in self/ around each
+# test as a safety net for writers not enumerated above.
+_STATE_CONSTANTS_SEEDED = {
+    "tools.qt_bridge": ["SWITCHES_PATH", "MEMORIES_PATH"],
+    "tools.dialogue_state": ["STATE_FILE"],
+}
+_STATE_CONSTANTS_EMPTY = {
+    "tools.qt_bridge": ["HEARTBEAT_PATH", "CHAT_HISTORY_PATH", "PENDING_OFFER_PATH",
+                        "SCHEDULE_PATH", "TASKS_PATH"],
+    "tools.promotion_gate": ["STATE_PATH"],
+    "tools.lessons_memory": ["STATE_PATH"],
+    "tools.autonomous_loop": ["SWITCHES_PATH", "PLAN_PATH", "HEALTH_PATH", "EPISODES_PATH"],
+}
+_STATE_SNAPSHOT_EXCLUDE = {"api_keys.json", "email_config.json"}
+_STATE_SNAPSHOT_MAX_BYTES = 256 * 1024
+
+
+@pytest.fixture(autouse=True)
+def _isolate_real_state(tmp_path, monkeypatch):
+    import importlib
+    from pathlib import Path as _P
+
+    root = _P(__file__).resolve().parent.parent
+    self_dir = root / "self"
+    for mod_name, attrs in _STATE_CONSTANTS_SEEDED.items():
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
+        for attr in attrs:
+            target = getattr(mod, attr, None)
+            if target is None:
+                continue
+            seeded = tmp_path / _P(str(target)).name
+            try:
+                src = _P(str(target))
+                if src.is_file():
+                    seeded.write_bytes(src.read_bytes())
+            except Exception:
+                pass
+            monkeypatch.setattr(mod, attr, seeded, raising=False)
+    for mod_name, attrs in _STATE_CONSTANTS_EMPTY.items():
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
+        for attr in attrs:
+            target = getattr(mod, attr, None)
+            if target is None:
+                continue
+            monkeypatch.setattr(mod, attr, tmp_path / _P(str(target)).name, raising=False)
+    # Vault writers in the bridge resolve through _vault_dir(); lessons
+    # through WREN_VAULT_DIR. Point both at tmp for the test duration.
+    try:
+        _qbmod = importlib.import_module("tools.qt_bridge")
+        monkeypatch.setattr(_qbmod, "_vault_dir", lambda: tmp_path / "vault", raising=False)
+    except Exception:
+        pass
+    monkeypatch.setenv("WREN_VAULT_DIR", str(tmp_path / "vault"))
+    snap = {}
+    try:
+        for p in self_dir.iterdir():
+            if p.is_file() and p.name not in _STATE_SNAPSHOT_EXCLUDE \
+                    and p.stat().st_size <= _STATE_SNAPSHOT_MAX_BYTES:
+                snap[p.name] = p.read_bytes()
+    except Exception:
+        snap = {}
+    yield
+    for name, data in list(snap.items()):
+        p = self_dir / name
+        try:
+            if not p.is_file() or p.read_bytes() != data:
+                p.write_bytes(data)
+        except Exception:
+            pass
+    try:
+        for p in self_dir.iterdir():
+            if p.is_file() and p.name not in snap and p.name not in _STATE_SNAPSHOT_EXCLUDE \
+                    and p.stat().st_size <= _STATE_SNAPSHOT_MAX_BYTES \
+                    and p.suffix in (".json", ".md", ".jsonl"):
+                p.unlink(missing_ok=True)
+    except Exception:
+        pass
