@@ -175,7 +175,7 @@ def record_cycle_outcome(action: str, ok: bool, audit: str = "") -> None:
     threshold = int(os.environ.get("WREN_AUTO_MAX_CONSECUTIVE_FAILURES", "3"))
     if consecutive >= threshold or _similar_failures(health, action) >= 3:
         level = int(health.get("pause_level") or 0)
-        backoff = min(600 * (2 ** level), 7200)
+        backoff = min(180 * (2 ** level), 7200)
         health["pause_level"] = level + 1
         health["paused_until"] = now + backoff
         health["consecutive_failures"] = 0
