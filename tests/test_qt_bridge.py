@@ -577,6 +577,29 @@ def test_main_chat_return_includes_pending_choices(isolated_paths, monkeypatch: 
     assert resp["choices"][1]["text"] == "nie"
 
 
+def test_autonomy_task_touching_main_tree_is_refused(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("WREN_TERMINAL_AGENT", "goose")
+    isolated_paths["switches"].write_text(json.dumps({"goose_hands": True}), encoding="utf-8")
+    resp = qb._handle_goose_do("Extend workbench/mini_agi_analyzer.py with log analysis", source="autonomy")
+    assert "poza sandboxa" in resp["reply"]
+    assert "workbench/wren-lab" in resp["reply"]
+
+
+def test_autonomy_task_in_lab_passes_scope_guard(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("WREN_TERMINAL_AGENT", "goose")
+    isolated_paths["switches"].write_text(json.dumps({"goose_hands": False}), encoding="utf-8")
+    resp = qb._handle_goose_do(
+        "Run pytest workbench/wren-lab/tests/test_memory_indexer_edge_cases.py -q", source="autonomy")
+    assert "Goose hands is OFF" in resp["reply"]
+
+
+def test_chat_task_touching_main_tree_not_scope_guarded(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("WREN_TERMINAL_AGENT", "goose")
+    isolated_paths["switches"].write_text(json.dumps({"goose_hands": False}), encoding="utf-8")
+    resp = qb._handle_goose_do("Extend workbench/mini_agi_analyzer.py with log analysis")
+    assert "Goose hands is OFF" in resp["reply"]
+
+
 def test_hermes_timeout_is_bounded(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("WREN_HERMES_TIMEOUT", "5")
     assert qb._hermes_timeout_seconds() == 30

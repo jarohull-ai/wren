@@ -1209,7 +1209,43 @@ def _handle_hermes_do(task_text: str) -> dict:
     }
 
 
-def _handle_goose_do(task_text: str) -> dict:
+_TRACKED_FILES_CACHE = None
+
+
+def _tracked_repo_files() -> set:
+    global _TRACKED_FILES_CACHE
+    if _TRACKED_FILES_CACHE is None:
+        try:
+            out = subprocess.run(["git", "-C", str(BASE), "ls-files"],
+                                 capture_output=True, text=True, timeout=10)
+            _TRACKED_FILES_CACHE = {ln.strip() for ln in (out.stdout or "").splitlines() if ln.strip()}
+        except Exception:
+            _TRACKED_FILES_CACHE = set()
+    return _TRACKED_FILES_CACHE
+
+
+def _autonomy_scope_violation(task_text: str) -> str:
+    """First tracked main-tree path mentioned by a task, or ''.
+
+    Autonomy (the planner loop) may only write inside the lab sandbox
+    (workbench/wren-lab/); paths in the tracked main tree are refused
+    up front instead of being executed and caught afterwards."""
+    import re as _re2
+    tracked = _tracked_repo_files()
+    if not tracked:
+        return ""
+    for tok in _re2.findall(r"(?:workbench|tools|tests|gui|ui_qt)/[\w./-]+", task_text or ""):
+        clean = tok.strip().rstrip(".,;:)\"'")
+        while clean.startswith("./"):
+            clean = clean[2:]
+        if clean.startswith("workbench/wren-lab/"):
+            continue
+        if clean in tracked:
+            return clean
+    return ""
+
+
+def _handle_goose_do(task_text: str, source: str = "chat") -> dict:
     # Refuse bare full-suite pytest: it runs for many minutes and its
     # browser tests open visible Chromium windows on the desktop.
     _toks = (task_text or "").strip().split()
@@ -1227,6 +1263,19 @@ def _handle_goose_do(task_text: str) -> dict:
             "rule_only": True,
             "latency_ms": 0.0,
         }
+    if source == "autonomy":
+        _bad = _autonomy_scope_violation(task_text)
+        if _bad:
+            return {
+                "ok": True,
+                "cmd": "chat",
+                "reply": (f"Odrzucam zadanie autonomii spoza sandboxa: '{_bad}' jest trackowane w głównym drzewie. "
+                          "Autonomia może pisać tylko w workbench/wren-lab/ — przepisz zadanie na ścieżkę labową "
+                          "albo poproś użytkownika o zadanie z czatu."),
+                "model": "goose",
+                "rule_only": True,
+                "latency_ms": 0.0,
+            }
     if _terminal_agent_name() == "hermes":
         return _handle_hermes_do(task_text)
     sw = _read_switches()
@@ -2913,7 +2962,7 @@ def _autonomous_worker() -> None:
             res = auto_loop.run_one_cycle(
                 step,
                 _vault_dir(),
-                _handle_goose_do,
+                lambda _t: _handle_goose_do(_t, source="autonomy"),
                 _handle_learn,
                 _handle_worker,
                 log_fn=lambda ln: _emit({"ok": True, "cmd": "term_line", "line": ln}),
