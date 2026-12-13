@@ -633,6 +633,57 @@ def test_autonomy_goose_env_prepends_browser_shims(isolated_paths, monkeypatch: 
     assert "OK" in resp["reply"]
 
 
+def _goose_sequence_popen(outputs, calls):
+    import io as _io
+
+    class FakePopenSeq:
+        def __init__(self, args, **kw):
+            calls.append(args)
+            self.stdout = _io.StringIO(outputs.pop(0))
+            self.returncode = 0
+            self.pid = 424243
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    return FakePopenSeq
+
+
+def test_goose_quota_retries_once_then_ok(isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    calls, sleeps = [], []
+    monkeypatch.setattr(qb.subprocess, "Popen", _goose_sequence_popen(
+        ["error: Rate limit exceeded. Please retry in 0.1s.\n", "OK done\n"], calls))
+    monkeypatch.setattr(qb.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setenv("WREN_TERMINAL_AGENT", "goose")
+    isolated_paths["switches"].write_text(json.dumps({"goose_hands": True}), encoding="utf-8")
+    resp = qb._handle_goose_do("Run pytest tests/test_foo.py -q")
+    assert len(calls) == 2
+    assert sleeps and sleeps[0] >= 1.0
+    assert "OK done" in resp["reply"]
+    assert "Rate limit exceeded" not in resp["reply"]
+
+
+def test_goose_quota_twice_returns_friendly_reply_and_retry_offer(
+        isolated_paths, monkeypatch: pytest.MonkeyPatch):
+    calls = []
+    quota = "error: Rate limit exceeded. Please retry in 0.1s.\n"
+    monkeypatch.setattr(qb.subprocess, "Popen", _goose_sequence_popen([quota, quota], calls))
+    monkeypatch.setattr(qb.time, "sleep", lambda s: None)
+    monkeypatch.setattr(qb, "PENDING_OFFER_PATH", isolated_paths["history"].parent / "pending_offer.json")
+    monkeypatch.setenv("WREN_TERMINAL_AGENT", "goose")
+    isolated_paths["switches"].write_text(json.dumps({"goose_hands": True}), encoding="utf-8")
+    resp = qb._handle_goose_do("Run pytest tests/test_foo.py -q")
+    assert len(calls) == 2
+    assert resp["reply"].startswith("Limit zapytań")
+    assert "Rate limit exceeded" not in resp["reply"]
+    assert resp["rate_limited"] is True
+    assert resp["choices"][0]["label"] == "Tak, ponów zadanie"
+    assert qb._load_pending_offer()["question"]
+
+
 def test_autonomy_checkpoint_continue_and_stop(isolated_paths, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(qb, "AUTONOMY_CHECKPOINT_PATH", isolated_paths["history"].parent / "autonomy_checkpoint.json")
     monkeypatch.setattr(qb, "PENDING_OFFER_PATH", isolated_paths["history"].parent / "pending_offer.json")

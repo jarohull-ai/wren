@@ -7,6 +7,7 @@ with 0600 permissions (gitignored), and routes chat calls for api:<provider>:<mo
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -14,6 +15,80 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parent.parent
 KEYS_PATH = BASE / "self" / "api_keys.json"
+
+# --- Rate-limit pacing -------------------------------------------------
+# Free-tier Gemini allows ~15 requests/min per model. Wren's agent loop
+# (chat + autonomy planner + executor summaries) can burst past that and
+# then every call fails at once. Pace call starts per model spec and
+# remember a cooldown after any 429 so all callers in this process wait
+# quietly instead of hammering. Tests may set MIN_INTERVAL_S to 0.
+try:
+    MIN_INTERVAL_S = float(os.environ.get("WREN_CLOUD_MIN_INTERVAL", "4.0"))
+except ValueError:
+    MIN_INTERVAL_S = 4.0
+MAX_RETRIES = 2  # retries after the first attempt, on 429 only
+RATE_LIMIT_USER_MESSAGE = (
+    "Chwilowo przekroczyłam limit zapytań do modelu (za dużo naraz). "
+    "Odczekam chwilę i spróbuję jeszcze raz — jeśli to się powtórzy, "
+    "po prostu napisz to samo za kilkanaście sekund."
+)
+_PACE_LOCK = threading.Lock()
+_last_call_at: dict[str, float] = {}
+_cooldown_until: dict[str, float] = {}
+
+
+def _now() -> float:
+    mono = getattr(time, "monotonic", None)
+    return mono() if mono is not None else time.time()
+
+
+def _pace(spec: str) -> None:
+    """Reserve the next allowed start slot for this spec and wait for it."""
+    with _PACE_LOCK:
+        now = _now()
+        wait = 0.0
+        until = max(_cooldown_until.get(spec, 0.0), _cooldown_until.get("*", 0.0))
+        if until > now:
+            wait = max(wait, until - now)
+        last = _last_call_at.get(spec)
+        if last is not None and MIN_INTERVAL_S > 0:
+            wait = max(wait, last + MIN_INTERVAL_S - now)
+        _last_call_at[spec] = now + wait
+    if wait > 0:
+        time.sleep(wait)
+
+
+def _retry_delay(err: str, attempt: int) -> float:
+    m = re.search(r"retry in ([0-9]+(?:\.[0-9]+)?)s", err or "")
+    if m:
+        return min(float(m.group(1)) + 1.0, 65.0)
+    return min(15.0 * (2 ** attempt), 60.0)
+
+
+def is_rate_limit_text(text: str) -> bool:
+    t = (text or "").lower()
+    return "429" in t or "rate limit" in t or "quota exceeded" in t
+
+
+def note_rate_limit(text: str, spec: str = "*") -> float:
+    """Record a cooldown from a provider/executor 429 text; returns seconds set."""
+    delay = _retry_delay(text or "", 0)
+    with _PACE_LOCK:
+        _cooldown_until[spec] = _now() + delay
+        if spec != "*":
+            _cooldown_until["*"] = max(_cooldown_until.get("*", 0.0), _now() + delay)
+    return delay
+
+
+def cooldown_remaining(spec: str | None = None) -> float:
+    """Seconds until calls may resume (0 when clear)."""
+    with _PACE_LOCK:
+        now = _now()
+        if spec is None:
+            vals = list(_cooldown_until.values())
+        else:
+            vals = [_cooldown_until.get(spec, 0.0), _cooldown_until.get("*", 0.0)]
+    return max(0.0, max(vals) - now) if vals else 0.0
 
 PROVIDERS = {
     "gemini": {
@@ -223,20 +298,33 @@ def _generate_once(spec: str, user_text: str, system_prompt: str = "", max_token
 
 
 def generate(spec: str, user_text: str, system_prompt: str = "", max_tokens: int = 1024, temperature: float = 0.7) -> dict:
-    """generate() with one retry on provider rate limits (HTTP 429).
+    """generate() with pacing and retries on provider rate limits (HTTP 429).
 
-    Free-tier Gemini allows only ~15 requests/min per model; Wren's
-    agent loop can burst past that. Wait the provider-suggested delay
-    (capped) and try once more instead of surfacing an error reply."""
-    result = _generate_once(spec, user_text, system_prompt=system_prompt,
-                            max_tokens=max_tokens, temperature=temperature)
-    if result.get("ok"):
-        return result
-    err = str(result.get("error") or "")
-    if "429" not in err and "rate limit" not in err.lower():
-        return result
-    m = re.search(r"retry in ([0-9]+(?:\.[0-9]+)?)s", err)
-    delay = float(m.group(1)) + 1.0 if m else 20.0
-    time.sleep(min(delay, 65.0))
-    return _generate_once(spec, user_text, system_prompt=system_prompt,
-                          max_tokens=max_tokens, temperature=temperature)
+    Call starts are paced per model (MIN_INTERVAL_S) so bursts stay under
+    the free-tier ~15/min limit. On a 429 the provider-suggested delay
+    (capped at 65s) is waited out and the call retried up to MAX_RETRIES
+    times; a cooldown is recorded so every other caller in this process
+    waits too. If still limited, the technical error is kept under
+    "error" for logs and a plain Polish "user_message" is attached for
+    display — raw provider dumps never reach the owner as the reply."""
+    result: dict = {}
+    for attempt in range(MAX_RETRIES + 1):
+        _pace(spec)
+        result = _generate_once(spec, user_text, system_prompt=system_prompt,
+                                max_tokens=max_tokens, temperature=temperature)
+        if result.get("ok"):
+            return result
+        err = str(result.get("error") or "")
+        if not is_rate_limit_text(err):
+            return result
+        delay = _retry_delay(err, attempt)
+        with _PACE_LOCK:
+            _cooldown_until[spec] = _now() + delay
+            _cooldown_until["*"] = max(_cooldown_until.get("*", 0.0), _now() + delay)
+        if attempt >= MAX_RETRIES:
+            result = dict(result)
+            result["error_kind"] = "rate_limit"
+            result["user_message"] = RATE_LIMIT_USER_MESSAGE
+            return result
+        time.sleep(delay)
+    return result

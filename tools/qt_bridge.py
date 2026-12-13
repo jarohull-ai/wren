@@ -1319,7 +1319,27 @@ def _autonomy_scope_violation(task_text: str) -> str:
     return ""
 
 
-def _handle_goose_do(task_text: str, source: str = "chat") -> dict:
+_GOOSE_RATE_LIMIT_REPLY = (
+    "Limit zapytań do modelu wykonawcy przekroczony — moje zapytanie nie "
+    "zostało wykonane (to nie błąd zadania, tylko za dużo jednoczesnych "
+    "zapytań). Odczekaj kilkanaście sekund i ponów je proszę."
+)
+
+
+def _goose_quota_delay(raw: str) -> float | None:
+    """Seconds to wait before retrying when executor output is a 429 dump."""
+    t = raw or ""
+    low = t.lower()
+    if "rate limit exceeded" not in low and "quota exceeded" not in low and "429" not in low:
+        return None
+    import re as _re
+    m = _re.search(r"retry in ([0-9]+(?:\.[0-9]+)?)s", low)
+    if m:
+        return min(float(m.group(1)) + 1.0, 65.0)
+    return 20.0
+
+
+def _handle_goose_do(task_text: str, source: str = "chat", _quota_retry: int = 0) -> dict:
     # Refuse bare full-suite pytest: it runs for many minutes and its
     # browser tests open visible Chromium windows on the desktop.
     _toks = (task_text or "").strip().split()
@@ -1475,6 +1495,35 @@ def _handle_goose_do(task_text: str, source: str = "chat") -> dict:
     out = _clean_agent_output(raw_out, task_text) or raw_out
     if timed_out:
         out = (out + "\n" if out else "") + f"Goose timed out after {int(goose_timeout)}s; no result was accepted."
+    _qdelay = None if timed_out else _goose_quota_delay(raw_out)
+    if _qdelay is not None:
+        # Executor hit the provider limit: remember the cooldown for every
+        # caller in this process, retry chat tasks once after waiting, and
+        # never paste the raw provider dump into the owner's reply.
+        try:
+            from tools import cloud_api as _cloud_api
+            _cloud_api.note_rate_limit(raw_out)
+        except Exception:
+            pass
+        if source == "chat" and _quota_retry < 1:
+            time.sleep(_qdelay)
+            return _handle_goose_do(task_text, source=source, _quota_retry=_quota_retry + 1)
+        _res = {
+            "ok": True,
+            "cmd": "chat",
+            "reply": _GOOSE_RATE_LIMIT_REPLY,
+            "model": "goose",
+            "rule_only": True,
+            "latency_ms": dt_ms,
+            "rate_limited": True,
+        }
+        if source == "chat":
+            _save_pending_offer(
+                f"Czy mam ponowić zadanie po limicie zapytań? Zadanie: {task_text}",
+                task_text)
+            _res["choices"] = [{"label": "Tak, ponów zadanie", "text": "tak, zrób"},
+                              {"label": "Nie", "text": "nie"}]
+        return _res
     reply = f"[Goose finished in {dt_ms / 1000.0:.1f}s]\n\n{out or '(no output)'}"
     return {
         "ok": True,
@@ -3058,6 +3107,12 @@ def _autonomous_worker() -> None:
             _paused, _remain_s = auto_loop.autonomy_pause_remaining()
             if _paused:
                 continue
+            try:
+                from tools import cloud_api as _cloud_api
+                if _cloud_api.cooldown_remaining() > 0:
+                    continue  # provider rate-limit cooldown: do not start a cycle into a 429
+            except Exception:
+                pass
             _consec_now = int(auto_loop.autonomy_health().get("consecutive_failures") or 0)
             if _consec_now >= 1 and _user_recently_present():
                 if not _autonomy_ask_user(_consec_now):
