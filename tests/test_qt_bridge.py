@@ -544,7 +544,8 @@ def test_promotion_failed_test_asks_fix_permission(isolated_paths, monkeypatch: 
                         lambda prompt, system_prompt=None: "ANALIZA bramki: test padł.")
     qb._handle_chat("/promote ask-test ingestion-benchmark")
     resp = qb._handle_chat("tak, testuj ingestion-benchmark")
-    assert resp["reply"] == "ANALIZA bramki: test padł."
+    assert resp["reply"].startswith("ANALIZA bramki: test padł.")
+    assert "Aby kontynuować, napisz: tak, popraw ingestion-benchmark" in resp["reply"]
     assert pg.load_state()["candidates"]["ingestion-benchmark"]["status"] == "awaiting_fix_permission"
 
 
