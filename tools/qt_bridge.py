@@ -33,6 +33,7 @@ HEARTBEAT_PATH = BASE / "self" / "system_heartbeat.json"
 CHAT_HISTORY_PATH = BASE / "self" / "qt_chat_history.json"
 PENDING_OFFER_PATH = BASE / "self" / "pending_offer.json"
 AUTONOMY_CHECKPOINT_PATH = BASE / "self" / "autonomy_checkpoint.json"
+GOOSE_LOG_PATH = BASE / "runs" / "goose-commands.jsonl"
 _LAST_CHAT_ACTIVITY_TS = 0.0
 SCHEDULE_PATH = BASE / "self" / "schedule.json"
 TASKS_PATH = BASE / "self" / "tasks.md"
@@ -1323,6 +1324,68 @@ def _clean_agent_output(raw: str, task_text: str = "") -> str:
     return "\n".join(out_lines)
 
 
+_BROWSER_TASK_HINTS = (
+    "przeglądark", "browser", "chromium", "google-chrome", "firefox",
+    "http://", "https://", "www.", "otwórz stronę", "otworz strone",
+    "open the browser", "open browser", "launch browser", "open the page",
+    "open this url", "wejdź na stronę", "wejdz na strone",
+)
+
+
+def _task_wants_browser(task_text: str) -> bool:
+    """True when the task explicitly asks for a visible browser/page."""
+    low = (task_text or "").lower()
+    return any(h in low for h in _BROWSER_TASK_HINTS)
+
+
+def _protect_env_from_browser_windows(env: dict, task_text: str, source: str) -> bool:
+    """Make executor runs headless-only unless the task explicitly wants
+    a browser. Autonomy is always protected; chat tasks are protected
+    too (decyzja: czatowy wykonawca nie otwiera okien na pulpicie
+    właściciela przy zwykłych zadaniach inżynierskich — incydent
+    2026-12-13 09:41, osiem nowych okien w głównej instancji).
+    Returns True when protection was applied."""
+    if source != "autonomy" and _task_wants_browser(task_text):
+        return False
+    _shims = BASE / "tools" / "browser_shims"
+    if _shims.is_dir():
+        env["PATH"] = f"{_shims}{os.pathsep}{env.get('PATH', '')}"
+    env.pop("DISPLAY", None)
+    env.pop("WAYLAND_DISPLAY", None)
+    env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["WREN_NO_BROWSER_WINDOWS"] = "1"
+    return True
+
+
+def _log_executor_run(executor: str, source: str, task_text: str, run_cwd,
+                      collected: list, exit_code, timed_out: bool,
+                      protected: bool) -> None:
+    """Append one JSONL audit record per executor run (runs/, gitignored):
+    who ran what, with the shell commands the executor actually issued,
+    so any future stray browser window can be traced to its command."""
+    try:
+        commands = []
+        for ln in collected or []:
+            s = str(ln)
+            if "command:" in s:
+                commands.append(s.split("command:", 1)[1].strip()[:300])
+            elif s.strip().startswith("$ "):
+                commands.append(s.strip()[:300])
+        rec = {
+            "ts": time.time(), "executor": executor, "source": source,
+            "task": (task_text or "")[:300], "cwd": str(run_cwd),
+            "exit_code": exit_code, "timed_out": bool(timed_out),
+            "window_protected": bool(protected),
+            "commands": commands[:20],
+        }
+        GOOSE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with GOOSE_LOG_PATH.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass  # logging must never break the run
+
+
 def _handle_hermes_do(task_text: str, source: str = "chat") -> dict:
     """Run Hermes in the isolated Wren worktree as the coding executor."""
     sw = _read_switches()
@@ -1354,15 +1417,7 @@ def _handle_hermes_do(task_text: str, source: str = "chat") -> dict:
     if venv_bin.is_dir():
         env["PATH"] = f"{venv_bin}{os.pathsep}{env.get('PATH', '')}"
         env["VIRTUAL_ENV"] = str(BASE / ".venv")
-    if source == "autonomy":
-        _shims = BASE / "tools" / "browser_shims"
-        if _shims.is_dir():
-            env["PATH"] = f"{_shims}{os.pathsep}{env.get('PATH', '')}"
-        env.pop("DISPLAY", None)
-        env.pop("WAYLAND_DISPLAY", None)
-        env.pop("DBUS_SESSION_BUS_ADDRESS", None)
-        env["QT_QPA_PLATFORM"] = "offscreen"
-        env["WREN_NO_BROWSER_WINDOWS"] = "1"
+    _env_protected = _protect_env_from_browser_windows(env, task_text, source)
     env["NO_COLOR"] = "1"
     cwd_note = (
         f"Your working directory is already `{run_cwd}`. Use only this directory and never cd to a parent. "
@@ -1480,6 +1535,8 @@ def _handle_hermes_do(task_text: str, source: str = "chat") -> dict:
     exit_code = proc.returncode if proc is not None else 1
     print(json.dumps({"ok": True, "cmd": "term_done", "exit_code": exit_code}, ensure_ascii=False), flush=True)
     raw_out = "\n".join(collected[-25:]) if len(collected) > 25 else "\n".join(collected)
+    _log_executor_run("hermes", source, task_text, run_cwd, collected,
+                      exit_code, timed_out, _env_protected)
     out = _clean_agent_output(raw_out, task_text) or raw_out
     if timed_out:
         out = (out + "\n" if out else "") + f"Hermes timed out after {_hermes_timeout_seconds()}s; no result was accepted."
@@ -1612,17 +1669,10 @@ def _handle_goose_do(task_text: str, source: str = "chat", _quota_retry: int = 0
     if venv_bin.is_dir():
         env["PATH"] = f"{venv_bin}{os.pathsep}{env.get('PATH', '')}"
         env["VIRTUAL_ENV"] = str(BASE / ".venv")
-    if source == "autonomy":
-        _shims = BASE / "tools" / "browser_shims"
-        if _shims.is_dir():
-            env["PATH"] = f"{_shims}{os.pathsep}{env.get('PATH', '')}"
-        # No display for autonomous work: headed browser launches fail
-        # fast instead of opening windows on the owner's desktop.
-        env.pop("DISPLAY", None)
-        env.pop("WAYLAND_DISPLAY", None)
-        env.pop("DBUS_SESSION_BUS_ADDRESS", None)
-        env["QT_QPA_PLATFORM"] = "offscreen"
-        env["WREN_NO_BROWSER_WINDOWS"] = "1"
+    # Headless-only by default (autonomy always; chat unless the task
+    # explicitly wants a browser): headed launches fail fast instead of
+    # opening windows on the owner's desktop.
+    _env_protected = _protect_env_from_browser_windows(env, task_text, source)
     env["GOOSE_MODE"] = "auto"
     env["NO_COLOR"] = "1"
     cwd_note = (
@@ -1703,6 +1753,8 @@ def _handle_goose_do(task_text: str, source: str = "chat", _quota_retry: int = 0
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
     print(json.dumps({"ok": True, "cmd": "term_done", "exit_code": proc.returncode}, ensure_ascii=False), flush=True)
     raw_out = "\n".join(collected[-25:]) if len(collected) > 25 else "\n".join(collected)
+    _log_executor_run("goose", source, task_text, run_cwd, collected,
+                      proc.returncode, timed_out, _env_protected)
     out = _clean_agent_output(raw_out, task_text) or raw_out
     if timed_out:
         out = (out + "\n" if out else "") + f"Goose timed out after {int(goose_timeout)}s; no result was accepted."

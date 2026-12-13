@@ -779,6 +779,68 @@ def test_self_knowledge_facts_line_counts_from_disk(
     assert "lekcji łącznie 6" in qb._self_knowledge_facts_line()
 
 
+def _fake_popen_capture(captured, output="OK\n"):
+    import io as _io
+
+    class FakePopenCap:
+        def __init__(self, args, **kw):
+            captured["env"] = kw.get("env") or {}
+            self.stdout = _io.StringIO(output)
+            self.returncode = 0
+            self.pid = 424244
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    return FakePopenCap
+
+
+def test_chat_goose_env_protected_by_default(isolated_paths, tmp_path: Path,
+                                             monkeypatch: pytest.MonkeyPatch):
+    captured = {}
+    log_path = tmp_path / "goose-commands.jsonl"
+    monkeypatch.setattr(qb, "GOOSE_LOG_PATH", log_path)
+    monkeypatch.setattr(qb.subprocess, "Popen",
+                        _fake_popen_capture(captured, "▸ shell\ncommand: ls -la\nOK\n"))
+    monkeypatch.setenv("WREN_TERMINAL_AGENT", "goose")
+    monkeypatch.setenv("DISPLAY", ":99")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-99")
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/fake-bus")
+    isolated_paths["switches"].write_text(json.dumps({"goose_hands": True}), encoding="utf-8")
+    resp = qb._handle_goose_do("Run pytest tests/test_foo.py -q")  # source defaults to chat
+    env = captured["env"]
+    assert "DISPLAY" not in env and "WAYLAND_DISPLAY" not in env
+    assert "DBUS_SESSION_BUS_ADDRESS" not in env
+    assert env.get("WREN_NO_BROWSER_WINDOWS") == "1"
+    assert env["PATH"].split(":")[0].endswith("browser_shims")
+    assert "OK" in resp["reply"]
+    rec = json.loads(log_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert rec["executor"] == "goose" and rec["source"] == "chat"
+    assert rec["window_protected"] is True
+    assert rec["commands"] == ["ls -la"]
+
+
+def test_chat_goose_env_unprotected_when_browser_explicit(
+        isolated_paths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    captured = {}
+    monkeypatch.setattr(qb, "GOOSE_LOG_PATH", tmp_path / "goose-commands.jsonl")
+    monkeypatch.setattr(qb.subprocess, "Popen", _fake_popen_capture(captured))
+    monkeypatch.setenv("WREN_TERMINAL_AGENT", "goose")
+    monkeypatch.setenv("DISPLAY", ":99")
+    isolated_paths["switches"].write_text(json.dumps({"goose_hands": True}), encoding="utf-8")
+    assert qb._task_wants_browser("Dodaj testy do calc.py") is False
+    assert qb._task_wants_browser("Otwórz przeglądarkę i wejdź na https://example.com") is True
+    resp = qb._handle_goose_do("Otwórz przeglądarkę i wejdź na https://example.com")
+    env = captured["env"]
+    assert env.get("DISPLAY") == ":99"
+    assert "WREN_NO_BROWSER_WINDOWS" not in env
+    assert not env["PATH"].split(":")[0].endswith("browser_shims")
+    assert "OK" in resp["reply"]
+
+
 def test_goose_quota_retries_once_then_ok(isolated_paths, monkeypatch: pytest.MonkeyPatch):
     calls, sleeps = [], []
     monkeypatch.setattr(qb.subprocess, "Popen", _goose_sequence_popen(
