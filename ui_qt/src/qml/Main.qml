@@ -332,8 +332,7 @@ ApplicationWindow {
                                         wrapMode: TextEdit.Wrap
                                         Layout.fillWidth: true
                                     }
-                                    RowLayout {
-                                        Layout.fillWidth: true
+                                    Row {
                                         spacing: 8
                                         visible: bubble.choices && bubble.choices.length > 0
                                         Repeater {
