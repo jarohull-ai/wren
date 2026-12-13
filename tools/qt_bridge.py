@@ -2573,7 +2573,7 @@ def _handle_chat(text: str) -> dict:
         _lessons_ctx = ""
         try:
             from tools import lessons_memory as _lm
-            _lessons_ctx = _lm.summarize_for_planner(max_chars=600, kinds=("user_correction",))
+            _lessons_ctx = _lm.summarize_for_planner(max_chars=600, kinds=("user_correction", "best_practice"))
         except Exception:
             pass
         _pending_ctx = ""
