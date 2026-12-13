@@ -64,6 +64,77 @@ def test_similar_failure_matches_by_target_path(tmp_path, monkeypatch):
     assert "duplicate" in reason
 
 
+def _health(tmp_path, monkeypatch, initial=None):
+    health_path = tmp_path / "autonomy_health.json"
+    monkeypatch.setattr(al, "HEALTH_PATH", health_path)
+    health_path.write_text(json.dumps(initial or {}), encoding="utf-8")
+    return health_path
+
+
+def test_quota_defer_sets_pending_and_wait(tmp_path, monkeypatch):
+    _health(tmp_path, monkeypatch)
+    assert al.defer_task_for_retry("DO: build the thing", delay=600) is True
+    assert al.retry_wait_remaining() > 0
+    assert al._due_pending_action("DO: something else") == ""  # not due yet
+    state = json.loads((tmp_path / "autonomy_health.json").read_text(encoding="utf-8"))
+    assert state["pending_retry_action"] == "DO: build the thing"
+    assert state["quota_streak"] == 1
+
+
+def test_due_pending_action_only_when_due_and_different(tmp_path, monkeypatch):
+    _health(tmp_path, monkeypatch, {
+        "pending_retry_action": "DO: retry me", "pending_retry_after": 0})
+    assert al._due_pending_action("DO: brand new task") == "DO: retry me"
+    assert al._due_pending_action("DO: retry me") == ""
+
+
+def test_quota_defer_exhausts_after_max(tmp_path, monkeypatch):
+    hp = _health(tmp_path, monkeypatch)
+    assert al.defer_task_for_retry("DO: x", delay=60) is True
+    assert al.defer_task_for_retry("DO: x", delay=60) is True
+    assert al.defer_task_for_retry("DO: x", delay=60) is False  # exhausted
+    state = json.loads(hp.read_text(encoding="utf-8"))
+    assert "pending_retry_action" not in state
+    assert state["quota_streak"] == 0
+
+
+def test_run_one_cycle_quota_defers_without_failure_bookkeeping(tmp_path, monkeypatch):
+    from tools import lessons_memory as lm
+    hp = _health(tmp_path, monkeypatch, {"consecutive_failures": 1})
+    episodes, lessons = [], []
+    monkeypatch.setattr(al, "record_episode",
+                        lambda *a, **k: episodes.append(a))
+    monkeypatch.setattr(lm, "record_from_outcome", lambda *a, **k: lessons.append((a, k)))
+    monkeypatch.setattr(al, "_run_one_cycle_inner", lambda *a, **k: {
+        "ok": False, "action": "DO: write the thing",
+        "audit": "RATE_LIMITED — wykonawca zatrzymany limitem zapytań; zadanie odłożone do ponowienia po cooldownzie",
+        "summary": "Limit zapytań do modelu wykonawcy przekroczony",
+        "rate_limited": True})
+    res = al.run_one_cycle(1, tmp_path, lambda t: {"reply": ""}, lambda t: {"reply": ""})
+    assert res["rate_limited"] is True
+    assert len(episodes) == 1  # episode still recorded, honestly
+    assert lessons == []       # but no failure lesson for a task that never ran
+    state = json.loads(hp.read_text(encoding="utf-8"))
+    assert state["pending_retry_action"] == "DO: write the thing"
+    assert state["consecutive_failures"] == 1  # breaker untouched
+    assert not state.get("failed")           # dedup untouched
+
+
+def test_run_one_cycle_quota_exhausted_records_one_failure(tmp_path, monkeypatch):
+    from tools import lessons_memory as lm
+    hp = _health(tmp_path, monkeypatch, {"quota_streak": 2})
+    lessons = []
+    monkeypatch.setattr(al, "record_episode", lambda *a, **k: None)
+    monkeypatch.setattr(lm, "record_from_outcome", lambda *a, **k: lessons.append((a, k)))
+    monkeypatch.setattr(al, "_run_one_cycle_inner", lambda *a, **k: {
+        "ok": False, "action": "DO: write the thing",
+        "audit": "RATE_LIMITED — x", "summary": "Limit zapytań", "rate_limited": True})
+    al.run_one_cycle(1, tmp_path, lambda t: {"reply": ""}, lambda t: {"reply": ""})
+    assert len(lessons) == 1 and lessons[0][0][1] is False  # one real failure, once
+    state = json.loads(hp.read_text(encoding="utf-8"))
+    assert "pending_retry_action" not in state
+
+
 def test_record_episode_appends_json_lines(tmp_path):
     target = tmp_path / "episodes.jsonl"
     al.record_episode(1, "DO: a", True, "Deterministic PASS", "ok", path=target)

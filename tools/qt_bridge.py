@@ -3419,6 +3419,8 @@ def _autonomous_worker() -> None:
             _paused, _remain_s = auto_loop.autonomy_pause_remaining()
             if _paused:
                 continue
+            if auto_loop.retry_wait_remaining() > 0:
+                continue  # deferred rate-limited task still cooling down
             try:
                 from tools import cloud_api as _cloud_api
                 if _cloud_api.cooldown_remaining() > 0:
@@ -3446,6 +3448,8 @@ def _autonomous_worker() -> None:
             _consec = int(auto_loop.autonomy_health().get("consecutive_failures") or 0)
             if _consec:
                 wait_s = min(wait_s * (2 ** min(_consec, 3)), 3600)
+            if res.get("rate_limited"):
+                wait_s = min(max(wait_s, int(auto_loop.retry_wait_remaining() or 120) + 30), 900)
             _emit({"ok": True, "cmd": "term_line", "line": f"{badge} Step {step} ({res.get('action', '')[:90]}): {res.get('audit', '')[:160]} [next in {wait_s}s · {mode}]"})
             _emit({"ok": True, "cmd": "term_done", "rc": 0 if res.get("ok") else 1, "latency_ms": 0.0})
             for _ in range(wait_s):

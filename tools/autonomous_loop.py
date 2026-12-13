@@ -152,6 +152,95 @@ def _skip_reason(action: str) -> str:
         return f"duplicate of a task that already failed {similar}x"
     return ""
 
+QUOTA_RETRY_MAX = 3  # deferrals per task before it counts as a real failure
+
+
+def _looks_rate_limited(text: str) -> bool:
+    t = str(text or "")
+    low = t.lower()
+    return (t.startswith("Limit zapytań")
+            or "rate limit exceeded" in low
+            or "quota exceeded" in low
+            or "429" in t)
+
+
+def _is_quota_outcome(res: dict) -> bool:
+    if not isinstance(res, dict):
+        return False
+    if res.get("rate_limited"):
+        return True
+    if str(res.get("audit") or "").startswith("RATE_LIMITED"):
+        return True
+    return _looks_rate_limited(str(res.get("summary") or ""))
+
+
+def _pending_retry() -> dict:
+    health = _load_health()
+    try:
+        after = float(health.get("pending_retry_after") or 0)
+    except Exception:
+        after = 0.0
+    return {"action": str(health.get("pending_retry_action") or ""), "after": after}
+
+
+def retry_wait_remaining() -> float:
+    """Seconds until a deferred (rate-limited) task may be retried."""
+    p = _pending_retry()
+    if not p["action"]:
+        return 0.0
+    return max(0.0, p["after"] - time.time())
+
+
+def _due_pending_action(current_action: str = "") -> str:
+    """The deferred action to force, when its cooldown has elapsed and
+    the planner did not already pick it again this cycle."""
+    p = _pending_retry()
+    if p["action"] and p["after"] <= time.time():
+        if _norm_action(p["action"]) != _norm_action(current_action or ""):
+            return p["action"]
+    return ""
+
+
+def defer_task_for_retry(action: str, delay: float | None = None) -> bool:
+    """Park a rate-limited task for retry after cooldown. Returns True
+    while retries remain; on exhaustion the pending retry is cleared
+    and the caller records one real failure."""
+    action = (action or "").strip()
+    if not action:
+        return False
+    health = _load_health()
+    streak = int(health.get("quota_streak") or 0) + 1
+    now = time.time()
+    if streak >= QUOTA_RETRY_MAX:
+        health.pop("pending_retry_action", None)
+        health.pop("pending_retry_after", None)
+        health["quota_streak"] = 0
+        health["updated_at"] = now
+        _save_health(health)
+        return False
+    if delay is None:
+        try:
+            from tools import cloud_api as _cloud_api
+            delay = max(float(_cloud_api.cooldown_remaining() or 0), 60.0)
+        except Exception:
+            delay = 120.0
+    delay = min(max(float(delay), 30.0), 900.0)
+    health.update(pending_retry_action=action[:300],
+                  pending_retry_after=now + delay,
+                  quota_streak=streak, updated_at=now)
+    _save_health(health)
+    return True
+
+
+def _clear_pending_retry() -> None:
+    health = _load_health()
+    if any(k in health for k in ("pending_retry_action", "pending_retry_after", "quota_streak")):
+        health.pop("pending_retry_action", None)
+        health.pop("pending_retry_after", None)
+        health["quota_streak"] = 0
+        _save_health(health)
+
+
 def record_cycle_outcome(action: str, ok: bool, audit: str = "") -> None:
     """Circuit breaker: pause after repeated failures (incl. similar tasks)."""
     if str(audit or "").startswith("SKIP"):
@@ -761,11 +850,23 @@ def run_one_cycle(
     try:
         record_episode(step_num, res.get("action", ""), res.get("ok", False),
                        res.get("audit", ""), res.get("summary", ""))
-        record_cycle_outcome(res.get("action", ""), bool(res.get("ok", False)),
-                             res.get("audit", ""))
         from tools import lessons_memory as _lessons
-        _lessons.record_from_outcome(res.get("action", ""), bool(res.get("ok", False)),
-                                     res.get("audit", ""), res.get("summary", ""), source="autonomy")
+        if _is_quota_outcome(res):
+            # Deferred for retry after cooldown: no failure lesson, no
+            # breaker/dedup bookkeeping. Only when retries exhaust does
+            # the task count as one real failure.
+            if not defer_task_for_retry(res.get("action", "")):
+                record_cycle_outcome(res.get("action", ""), False, res.get("audit", ""))
+                _lessons.record_from_outcome(res.get("action", ""), False,
+                                             res.get("audit", ""), res.get("summary", ""),
+                                             source="autonomy")
+        else:
+            record_cycle_outcome(res.get("action", ""), bool(res.get("ok", False)),
+                                 res.get("audit", ""))
+            _lessons.record_from_outcome(res.get("action", ""), bool(res.get("ok", False)),
+                                         res.get("audit", ""), res.get("summary", ""), source="autonomy")
+            if res.get("ok"):
+                _clear_pending_retry()
     except Exception:
         pass  # logging must never break the loop
     return res
@@ -912,6 +1013,13 @@ def _run_one_cycle_inner(
         return {"ok": False, "action": action, "summary": skip_reason,
                 "audit": "SKIP (autonomy brake)"}
 
+    # A task deferred after a rate limit is retried verbatim once its
+    # cooldown elapsed — the planner does not get to reinvent it.
+    _due = _due_pending_action(action)
+    if _due:
+        _log(f"↻ Ponawiam zadanie odłożone po limicie zapytań: {_due[:120]}")
+        action = _due
+
     up = action.upper()
     is_do = False
     if up.startswith("LEARN:"):
@@ -929,6 +1037,18 @@ def _run_one_cycle_inner(
         out = run_do_fn(action)
 
     summary = (out.get("reply") or "")[:1000]
+
+    # Rate limit is not a task failure: the executor never ran (its
+    # audit log shows zero commands). Defer the same task for retry
+    # after cooldown instead of REJECTing it as a no-op — wrapper
+    # bookkeeping keeps it out of lessons/breaker/dedup.
+    if bool(out.get("rate_limited")) or _looks_rate_limited(summary):
+        audit_note = ("RATE_LIMITED — wykonawca zatrzymany limitem zapytań; "
+                      "zadanie odłożone do ponowienia po cooldownzie")
+        _log(f"⏸ {audit_note}")
+        append_journal(vault_dir, step_num, action, summary, audit=audit_note)
+        return {"ok": False, "action": action, "summary": summary,
+                "audit": audit_note, "rate_limited": True}
 
     # Verification is deterministic and token-free.  Models may propose or
     # execute work, but never decide PASS/REJECT or mutate checklist state.
