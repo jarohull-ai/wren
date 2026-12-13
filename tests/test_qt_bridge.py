@@ -652,6 +652,42 @@ def _goose_sequence_popen(outputs, calls):
     return FakePopenSeq
 
 
+def test_self_knowledge_facts_line_counts_from_disk(
+        isolated_paths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from tools import autonomous_loop as _al
+    from tools import lessons_memory as _lm
+
+    isolated_paths["switches"].write_text(json.dumps(
+        {"autonomous_loop": False, "ollama_model": "api:gemini:gemini-3.5-flash-lite"}),
+        encoding="utf-8")
+    lessons_path = tmp_path / "lessons.json"
+    kinds = (["user_correction"] * 2 + ["task_failure"] * 2 + ["task_success"])
+    lessons_path.write_text(json.dumps(
+        {"lessons": [{"kind": k} for k in kinds]}), encoding="utf-8")
+    monkeypatch.setattr(_lm, "STATE_PATH", lessons_path)
+    eps_path = tmp_path / "autonomy_episodes.jsonl"
+    # 12 episodes; successes in the last 10 == 6 (first two are outside the window)
+    oks = [False, False] + [True] * 6 + [False] * 4
+    eps_path.write_text("".join(
+        json.dumps({"ok": ok}) + "\n" for ok in oks), encoding="utf-8")
+    monkeypatch.setattr(_al, "EPISODES_PATH", eps_path)
+    health_path = tmp_path / "autonomy_health.json"
+    health_path.write_text(json.dumps({"consecutive_failures": 2}), encoding="utf-8")
+    monkeypatch.setattr(_al, "HEALTH_PATH", health_path)
+
+    line = qb._self_knowledge_facts_line()
+    assert "autonomia jest wyłączona" in line
+    assert "api:gemini:gemini-3.5-flash-lite" in line
+    assert "lekcji łącznie 5" in line and "poprawek użytkownika 2" in line
+    assert "epizodów autonomii 12" in line and "z ostatnich 10 udanych 6" in line
+    assert "porażek autonomii z rzędu 2" in line
+
+    # Freshness: changing the store changes the next turn's facts.
+    lessons_path.write_text(json.dumps(
+        {"lessons": [{"kind": k} for k in kinds + ["user_correction"]]}), encoding="utf-8")
+    assert "lekcji łącznie 6" in qb._self_knowledge_facts_line()
+
+
 def test_goose_quota_retries_once_then_ok(isolated_paths, monkeypatch: pytest.MonkeyPatch):
     calls, sleeps = [], []
     monkeypatch.setattr(qb.subprocess, "Popen", _goose_sequence_popen(

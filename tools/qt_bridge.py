@@ -938,6 +938,65 @@ def _handle_test_voice(voice: str) -> dict:
     return {"ok": True, "cmd": "test_voice", "voice": vid}
 
 
+def _autonomy_episode_counts() -> tuple[int, int]:
+    """(total episodes, successes among the last 10) read fresh from disk."""
+    from tools import autonomous_loop as _al
+    total = 0
+    last_ok = 0
+    rows = []
+    try:
+        for ln in _al.EPISODES_PATH.read_text(encoding="utf-8").splitlines():
+            if ln.strip():
+                rows.append(json.loads(ln))
+    except Exception:
+        rows = []
+    total = len(rows)
+    last_ok = sum(1 for r in rows[-10:] if r.get("ok") is True)
+    return total, last_ok
+
+
+def _self_knowledge_facts_line() -> str:
+    """Fresh, precomputed facts about Wren for this chat turn.
+
+    Aggregates are counted here in Python (lessons total/corrections,
+    episode totals and last-10 successes, autonomy switch, chat model)
+    so the model never has to count or recall them from a stale block:
+    it only verbalizes numbers that are current as of this turn."""
+    parts: list[str] = []
+    try:
+        sw = _read_switches()
+        auto_txt = "włączona" if sw.get("autonomous_loop") else "wyłączona"
+        parts.append(f"autonomia jest {auto_txt}")
+        if sw.get("ollama_model"):
+            parts.append(f"model czatu to {sw.get('ollama_model')}")
+    except Exception:
+        pass
+    try:
+        from tools import lessons_memory as _lm
+        _lc = _lm.counts()
+        parts.append(
+            f"lekcji łącznie {sum(_lc.values())} "
+            f"(w tym poprawek użytkownika {int(_lc.get('user_correction') or 0)})")
+    except Exception:
+        pass
+    try:
+        _tot, _ok10 = _autonomy_episode_counts()
+        parts.append(f"epizodów autonomii { _tot}, z ostatnich 10 udanych {_ok10}")
+    except Exception:
+        pass
+    try:
+        from tools import autonomous_loop as _al
+        _cf = int(_al.autonomy_health().get("consecutive_failures") or 0)
+        parts.append(f"porażek autonomii z rzędu {_cf}")
+    except Exception:
+        pass
+    if not parts:
+        return ""
+    return ("[Fakty o sobie na tę turę (świeże z dysku — przy pytaniach "
+            "o Twój stan używaj tych liczb, niczego nie zgaduj): "
+            + "; ".join(parts) + ".]")
+
+
 def _heartbeat_context_line() -> str:
     try:
         if HEARTBEAT_PATH.exists():
@@ -2509,6 +2568,8 @@ def _handle_self_check(task_text: str = "") -> dict:
         _auto = "włączona" if _read_switches().get("autonomous_loop", False) else "wyłączona"
         _pause_txt = f"{_rem}s" if _paused else "brak"
         lines.append(f"- Autonomia: {_auto}; porażki z rzędu: {int(_h.get('consecutive_failures') or 0)}; pauza hamulca: {_pause_txt}")
+        _etot, _eok10 = _autonomy_episode_counts()
+        lines.append(f"- Epizody autonomii: {_etot} łącznie, z ostatnich 10 udanych {_eok10}")
     except Exception:
         lines.append("- Autonomia: ?")
     try:
@@ -2777,6 +2838,11 @@ def _handle_chat(text: str) -> dict:
             _lessons_ctx = _lm.summarize_for_planner(max_chars=600, kinds=("user_correction", "best_practice"))
         except Exception:
             pass
+        _self_facts_ctx = ""
+        try:
+            _self_facts_ctx = _self_knowledge_facts_line()
+        except Exception:
+            pass
         _pending_ctx = ""
         _pending = _load_pending_offer()
         if _pending and _is_short_affirmation(stripped):
@@ -2789,7 +2855,7 @@ def _handle_chat(text: str) -> dict:
                 "Do not pretend you do not know what they mean.]"
             )
             _clear_pending_offer()
-        extra = "\n".join(x for x in (ctx, rag, wmem, _lessons_ctx, _pending_ctx) if x)
+        extra = "\n".join(x for x in (ctx, rag, wmem, _lessons_ctx, _self_facts_ctx, _pending_ctx) if x)
         if extra:
             _runner.SYSTEM_PROMPT = orig_sys + "\n" + extra
         res = gui_chat.chat_turn(text)
