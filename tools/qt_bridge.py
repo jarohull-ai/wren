@@ -1376,6 +1376,11 @@ def _handle_goose_do(task_text: str, source: str = "chat") -> dict:
         _shims = BASE / "tools" / "browser_shims"
         if _shims.is_dir():
             env["PATH"] = f"{_shims}{os.pathsep}{env.get('PATH', '')}"
+        # No display for autonomous work: headed browser launches fail
+        # fast instead of opening windows on the owner's desktop.
+        env.pop("DISPLAY", None)
+        env.pop("WAYLAND_DISPLAY", None)
+        env["QT_QPA_PLATFORM"] = "offscreen"
     env["GOOSE_MODE"] = "auto"
     env["NO_COLOR"] = "1"
     cwd_note = (

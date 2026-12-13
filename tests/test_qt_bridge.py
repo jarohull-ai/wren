@@ -619,10 +619,14 @@ def test_autonomy_goose_env_prepends_browser_shims(isolated_paths, monkeypatch: 
 
     monkeypatch.setattr(qb.subprocess, "Popen", FakePopen)
     monkeypatch.setenv("WREN_TERMINAL_AGENT", "goose")
+    monkeypatch.setenv("DISPLAY", ":99")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-99")
     isolated_paths["switches"].write_text(json.dumps({"goose_hands": True}), encoding="utf-8")
     resp = qb._handle_goose_do(
         "Run pytest workbench/wren-lab/tests/test_memory_indexer.py -q", source="autonomy")
     assert captured["env"]["PATH"].split(":")[0].endswith("browser_shims")
+    assert "DISPLAY" not in captured["env"] and "WAYLAND_DISPLAY" not in captured["env"]
+    assert captured["env"].get("QT_QPA_PLATFORM") == "offscreen"
     assert "OK" in resp["reply"]
 
 

@@ -127,11 +127,19 @@ def autonomy_pause_remaining() -> tuple:
     remaining = until - time.time()
     return (remaining > 0, int(remaining) if remaining > 0 else 0)
 
+def _action_paths(text: str) -> set:
+    return set(re.findall(r"(?:workbench|tools|tests|gui|ui_qt)/[\w./-]+", text or ""))
+
+
 def _similar_failures(health: dict, action: str) -> int:
     toks = _action_tokens(action)
+    paths = _action_paths(action)
     best = 0
     for entry in health.get("failed", []) or []:
-        if _jaccard(set(entry.get("tokens", []) or []), toks) >= 0.65:
+        sim = _jaccard(set(entry.get("tokens", []) or []), toks)
+        # Same target paths with looser wording are the same task in
+        # practice (planner paraphrases evade the plain 0.65 threshold).
+        if sim >= 0.65 or (paths & _action_paths(entry.get("action", "")) and sim >= 0.4):
             best = max(best, int(entry.get("failures") or 0))
     return best
 

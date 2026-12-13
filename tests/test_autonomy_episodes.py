@@ -49,6 +49,21 @@ def test_expired_pause_is_cleared_on_next_outcome(tmp_path, monkeypatch):
     assert state["consecutive_failures"] == 1
 
 
+def test_similar_failure_matches_by_target_path(tmp_path, monkeypatch):
+    health_path = tmp_path / "autonomy_health.json"
+    monkeypatch.setattr(al, "HEALTH_PATH", health_path)
+    old = ("DO: Run pytest specifically on `workbench/wren-lab/tests/` to verify all "
+           "local unit tests for the memory-indexer and wren-lab components pass cleanly")
+    health_path.write_text(json.dumps({
+        "consecutive_failures": 2, "paused_until": 0,
+        "failed": [{"action": old, "tokens": sorted(al._action_tokens(old)),
+                    "failures": 2, "last_ts": 1.0}]}), encoding="utf-8")
+    new = ("DO: Run pytest on `workbench/wren-lab/tests/` with detailed verbosity "
+           "to verify all local tests pass cleanly inside the sandbox")
+    reason = al._skip_reason(new)
+    assert "duplicate" in reason
+
+
 def test_record_episode_appends_json_lines(tmp_path):
     target = tmp_path / "episodes.jsonl"
     al.record_episode(1, "DO: a", True, "Deterministic PASS", "ok", path=target)
