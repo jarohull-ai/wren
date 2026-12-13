@@ -1053,9 +1053,19 @@ def _handle_local_readonly_query(text: str) -> dict | None:
         return {"ok": True, "cmd": "chat", "reply": reply,
                 "model": "local-tools", "rule_only": True, "latency_ms": 0.0}
 
-    # Recent commit titles (only the titles-only phrasing; hash/branch
-    # questions keep going to the model/self-check that handles them).
-    if "commit" in low and "ostatn" in low and "tytuł" in low:
+    # Clock arithmetic ("starts 10:15, lasts 45 minutes") — compute it
+    # directly instead of letting the model claim it must look up a time.
+    _tm = _re.search(r"\b(\d{1,2}):(\d{2})\b", raw)
+    _dm = _re.search(r"(\d+)\s*(?:minut|minutes?|min\b)", low)
+    if (_tm and _dm and any(k in low for k in
+                            ("trwa", "+", "kończy", "konczy", "później", "pozniej", "after"))):
+        _end = (int(_tm.group(1)) * 60 + int(_tm.group(2)) + int(_dm.group(1))) % (24 * 60)
+        return _ret(f"Kończy się o {_end // 60:02d}:{_end % 60:02d}.")
+
+    # Recent commit titles (only the titles-list phrasing; questions that
+    # also ask for branch/hash keep going to the model/self-check).
+    if ("commit" in low and "ostatn" in low and "tytuły" in low
+            and "hash" not in low and "gałęzi" not in low and "branch" not in low):
         words = {"jeden": 1, "jednego": 1, "dwa": 2, "dwóch": 2, "trzy": 3,
                  "trzech": 3, "cztery": 4, "czterech": 4, "pięć": 5, "pięciu": 5,
                  "siedem": 7, "dziesięć": 10}

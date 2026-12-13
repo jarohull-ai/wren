@@ -726,6 +726,17 @@ def test_local_readonly_queries_answer_from_disk(tmp_path: Path, monkeypatch: py
     r = qb._handle_local_readonly_query("Podaj tytuły trzech ostatnich commitów w repo Wrena.")
     assert r is not None and "fix one" in r["reply"] and "fix two" in r["reply"]
 
+    # Branch+hash question must NOT be intercepted by the titles handler.
+    assert qb._handle_local_readonly_query(
+        "Na jakiej gałęzi git pracuje repo i jaki jest hash oraz tytuł ostatniego commita?") is None
+
+    # Clock arithmetic is computed locally.
+    r = qb._handle_local_readonly_query(
+        "Zadanie zaczyna się o 10:15 i trwa 45 minut. O której godzinie się kończy?")
+    assert r is not None and "11:00" in r["reply"]
+    r = qb._handle_local_readonly_query("10:15 + 90 min to która godzina?")
+    assert r is not None and "11:45" in r["reply"]
+
     # Non-matching / unsafe inputs fall through to the model.
     assert qb._handle_local_readonly_query("Opowiedz mi bajkę o tools/browser.py") is None
     assert qb._handle_local_readonly_query("ile linii ma plik tools/brak_pliku_xyz.py") is None
