@@ -224,6 +224,24 @@ def _handle_reason_once(atom: str) -> dict:
     }
 
 
+def _handle_reason_refresh() -> dict:
+    from tools.reasoner_snapshot import refresh_snapshot
+
+    facts = refresh_snapshot()
+    return {
+        "ok": True,
+        "cmd": "chat",
+        "reply": json.dumps(
+            {"status": "OK", "facts": facts, "snapshot": "self/reasoner/knowledge.snapshot"},
+            ensure_ascii=False,
+            sort_keys=True,
+        ),
+        "model": "reasoner",
+        "rule_only": True,
+        "latency_ms": 0.0,
+    }
+
+
 def _read_live_memories(limit: int = 50) -> list:
     try:
         if MEMORIES_PATH.exists():
@@ -2005,6 +2023,10 @@ def _handle_chat(text: str) -> dict:
         return res
     if stripped.lower().startswith("/reason ") or stripped.lower() == "/reason":
         res = _handle_reason_once(stripped[7:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower() == "/reason-refresh":
+        res = _handle_reason_refresh()
         _append_chat_history(stripped, res.get("reply") or "")
         return res
     if stripped.lower().startswith("/web ") or stripped.lower() == "/web":

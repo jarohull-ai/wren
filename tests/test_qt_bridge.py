@@ -77,6 +77,27 @@ def test_reason_once_is_read_only_and_returns_raw_result(isolated_paths, monkeyp
     assert json.loads(isolated_paths["history"].read_text(encoding="utf-8"))[-1]["text"] == response["reply"]
 
 
+def test_reason_refresh_is_explicit_and_returns_facts(isolated_paths, monkeypatch):
+    monkeypatch.setattr(
+        qb,
+        "_handle_reason_refresh",
+        lambda: {
+            "ok": True,
+            "cmd": "chat",
+            "reply": '{"facts": [], "status": "OK"}',
+            "model": "reasoner",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        },
+    )
+
+    response = qb._handle_chat("/reason-refresh")
+
+    assert response["ok"] is True
+    assert response["model"] == "reasoner"
+    assert '"status": "OK"' in response["reply"]
+
+
 def test_chat_history_roundtrip_and_clear(isolated_paths):
     assert qb._handle_get_history() == {"ok": True, "cmd": "history", "messages": []}
     qb._append_chat_history("Cześć", "Hej Jaro!")

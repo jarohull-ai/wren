@@ -67,3 +67,9 @@ WREN_REASONER_PLUGIN=/home/jaro/lisp-reasoner/target/debug/reasoner_plugin
 ```
 
 Aktualny zakres testów Reasonera i integracji: `25 passed`.
+
+## Odświeżenie faktów plikowych
+
+`/reason-refresh` jawnie odczytuje tylko allowlistę plików runtime i atomowo
+scala fakty oznaczone źródłem `runtime-stat` z istniejącym snapshotem. Nie
+usuwa faktów ani reguł spoza tej allowlisty i nie uruchamia żadnej akcji.
