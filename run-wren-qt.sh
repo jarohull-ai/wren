@@ -2,6 +2,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 export WREN_ROOT="$ROOT"
+export WREN_REASONER_PLUGIN="${WREN_REASONER_PLUGIN:-/home/jaro/lisp-reasoner/target/debug/reasoner_plugin}"
 unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
 
 BIN="$ROOT/ui_qt/build/wren-qt"

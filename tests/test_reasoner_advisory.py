@@ -78,6 +78,28 @@ def test_invalid_atom_is_rejected_before_client_call():
     assert client.calls == []
 
 
+def test_dangerous_named_atom_is_data_only():
+    for atom in ('(shell-command "rm -rf /")', '(delete-file "/tmp/x")'):
+        client = FakeClient({"status": "OK", "body": ":conclusion unknown"})
+
+        assert validate_atom(atom)[0] is True
+        result = run_advisory(atom, client)
+
+        assert result["status"] == "UNKNOWN"
+        assert client.calls == [atom]
+        assert "brak rekomendacji" in result["message"]
+
+
+def test_nested_code_like_forms_are_rejected_before_reasoner():
+    for atom in ('(with-temp-file "/tmp/x" (insert "y"))', '(eval (quote (fan "on")))'):
+        client = FakeClient({"status": "OK", "body": "should not be used"})
+
+        result = run_advisory(atom, client)
+
+        assert result["status"] == "ERROR"
+        assert client.calls == []
+
+
 def test_autonomous_cycle_logs_advisory_without_blocking_action(tmp_path, monkeypatch):
     plan_path = tmp_path / "active_plan.md"
     plan_path.write_text("- [ ] Do one thing\n", encoding="utf-8")

@@ -55,6 +55,28 @@ def test_set_model_persists_and_restores(isolated_paths, monkeypatch: pytest.Mon
     assert qb.os.environ["WREN_OLLAMA_MODEL"] == "gemma3:4b"
 
 
+def test_reason_once_is_read_only_and_returns_raw_result(isolated_paths, monkeypatch):
+    monkeypatch.setattr(
+        qb,
+        "_handle_reason_once",
+        lambda atom: {
+            "ok": True,
+            "cmd": "chat",
+            "reply": '{"body": "true", "msg_id": "test-1", "status": "OK"}',
+            "model": "reasoner",
+            "rule_only": True,
+            "latency_ms": 0.0,
+        },
+    )
+
+    response = qb._handle_chat('/reason (fan "on")')
+
+    assert response["ok"] is True
+    assert response["model"] == "reasoner"
+    assert '"status": "OK"' in response["reply"]
+    assert json.loads(isolated_paths["history"].read_text(encoding="utf-8"))[-1]["text"] == response["reply"]
+
+
 def test_chat_history_roundtrip_and_clear(isolated_paths):
     assert qb._handle_get_history() == {"ok": True, "cmd": "history", "messages": []}
     qb._append_chat_history("Cześć", "Hej Jaro!")

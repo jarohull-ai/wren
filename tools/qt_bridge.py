@@ -203,6 +203,27 @@ def _run_reasoner_advisory(atom: str) -> dict:
     return run_advisory(atom)
 
 
+def _handle_reason_once(atom: str) -> dict:
+    """Run one read-only Reasoner query without planner, tools, or autonomy."""
+    from tools.reasoner_advisory import validate_atom
+    from tools.reasoner_client import ReasonerClient
+
+    atom = (atom or "").strip()
+    valid, error = validate_atom(atom)
+    if not valid:
+        payload = {"status": "ERROR", "error": f"nieprawidłowy atom: {error}"}
+    else:
+        payload = ReasonerClient().query(atom)
+    return {
+        "ok": payload.get("status") == "OK",
+        "cmd": "chat",
+        "reply": json.dumps(payload, ensure_ascii=False, sort_keys=True),
+        "model": "reasoner",
+        "rule_only": True,
+        "latency_ms": 0.0,
+    }
+
+
 def _read_live_memories(limit: int = 50) -> list:
     try:
         if MEMORIES_PATH.exists():
@@ -1980,6 +2001,10 @@ def _handle_chat(text: str) -> dict:
         return res
     if stripped.lower().startswith("/learn ") or stripped.lower() == "/learn":
         res = _handle_learn(stripped[6:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/reason ") or stripped.lower() == "/reason":
+        res = _handle_reason_once(stripped[7:].strip())
         _append_chat_history(stripped, res.get("reply") or "")
         return res
     if stripped.lower().startswith("/web ") or stripped.lower() == "/web":
