@@ -9,6 +9,12 @@ BASE = Path(__file__).resolve().parent.parent
 DEFAULT_SNAPSHOT = BASE / "self" / "reasoner" / "knowledge.snapshot"
 ALLOWLIST = ("self/active_plan.md",)
 RUNTIME_SOURCE = "runtime-stat"
+PLAN_READY_RULE = (
+    '(rule :id "runtime-plan-ready-rule" '
+    ':premises ((file-exists "self/active_plan.md") '
+    '(file-readable "self/active_plan.md")) '
+    ':conclusion (plan-ready "true"))'
+)
 
 
 def _fact_id(relation: str, path: str) -> str:
@@ -38,13 +44,16 @@ def _runtime_facts(base: Path, paths: tuple[str, ...]) -> list[str]:
 def _is_replaced_runtime_fact(line: str, paths: tuple[str, ...]) -> bool:
     return (
         f':source "{RUNTIME_SOURCE}"' in line
-        and any(
-            f':object "{path}"' in line
-            and (
-                ':relation "file-exists"' in line
-                or ':relation "file-readable"' in line
+        and (
+            ':id "runtime-plan-ready"' in line
+            or any(
+                f':object "{path}"' in line
+                and (
+                    ':relation "file-exists"' in line
+                    or ':relation "file-readable"' in line
+                )
+                for path in paths
             )
-            for path in paths
         )
     )
 
@@ -61,6 +70,8 @@ def refresh_snapshot(
         for line in existing.splitlines()
         if line.strip() and not _is_replaced_runtime_fact(line, paths)
     ]
+    if PLAN_READY_RULE not in retained:
+        retained.append(PLAN_READY_RULE)
     facts = _runtime_facts(base, paths)
     content = "\n".join(retained + facts) + ("\n" if retained or facts else "")
     temporary = snapshot.with_name(snapshot.name + ".tmp")

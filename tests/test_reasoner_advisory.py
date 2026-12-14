@@ -62,6 +62,7 @@ def test_unknown_and_error_are_logged_as_no_recommendation():
 
     assert unknown == {
         "status": "UNKNOWN",
+        "coverage": "unscoped",
         "message": "[reasoner] brak rekomendacji: unknown",
     }
     assert error["status"] == "ERROR"
@@ -76,6 +77,24 @@ def test_invalid_atom_is_rejected_before_client_call():
     assert result["status"] == "ERROR"
     assert "nieprawidłowy REASON" in result["message"]
     assert client.calls == []
+
+
+def test_unknown_file_atom_reports_coverage():
+    covered = run_advisory(
+        '(file-exists "self/active_plan.md")',
+        FakeClient({"status": "OK", "body": ":conclusion unknown"}),
+    )
+    outside = run_advisory(
+        '(file-exists "workbench/wren_evo/tools/safe_patcher.py")',
+        FakeClient({"status": "OK", "body": ":conclusion unknown"}),
+    )
+
+    assert covered["status"] == "UNKNOWN"
+    assert covered["coverage"] == "covered"
+    assert "brak dowodu w pokryciu" in covered["message"]
+    assert outside["status"] == "UNKNOWN"
+    assert outside["coverage"] == "out_of_coverage"
+    assert "poza pokryciem" in outside["message"]
 
 
 def test_dangerous_named_atom_is_data_only():
@@ -133,6 +152,78 @@ def test_autonomous_cycle_logs_advisory_without_blocking_action(tmp_path, monkey
     assert result["ok"] is True
     assert advisory_calls == ['(fan "on")']
     assert action_calls == ["one topic"]
+
+
+def test_review_mode_queues_covered_unknown_without_running_action(tmp_path, monkeypatch):
+    plan_path = tmp_path / "active_plan.md"
+    plan_path.write_text("- [ ] Do one thing\n", encoding="utf-8")
+    monkeypatch.setattr(autonomous_loop, "BASE", tmp_path)
+    monkeypatch.setattr(autonomous_loop, "WORKBENCH_DIR", tmp_path / "workbench")
+    monkeypatch.setattr(autonomous_loop, "PLAN_PATH", plan_path)
+    monkeypatch.setattr(autonomous_loop, "SWITCHES_PATH", tmp_path / "switches.json")
+    autonomous_loop.SWITCHES_PATH.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        autonomous_loop,
+        "_call_planner_llm",
+        lambda _prompt: (
+            "PLAN:\n- [x] Do one thing\n"
+            "REASON:\n(file-exists \"self/active_plan.md\")\n"
+            "ACTION:\nDO: test action\n"
+        ),
+    )
+    actions = []
+    result = autonomous_loop.run_one_cycle(
+        2,
+        tmp_path,
+        lambda task: actions.append(task) or {"reply": "must not run"},
+        lambda topic: actions.append(topic) or {"reply": "must not run"},
+        advisory_fn=lambda atom: {
+            "status": "UNKNOWN",
+            "coverage": "covered",
+            "message": "[reasoner] brak dowodu w pokryciu snapshotu",
+        },
+        review_required=True,
+    )
+
+    assert result["pending_review"] is True
+    assert result["audit"] == "PENDING_REVIEW"
+    assert actions == []
+    assert "PENDING_REVIEW" in (tmp_path / "Wren-Knowledge" / "Autonomy-Journal.md").read_text()
+
+
+def test_review_mode_allows_out_of_coverage_warning(tmp_path, monkeypatch):
+    plan_path = tmp_path / "active_plan.md"
+    plan_path.write_text("- [ ] Do one thing\n", encoding="utf-8")
+    monkeypatch.setattr(autonomous_loop, "BASE", tmp_path)
+    monkeypatch.setattr(autonomous_loop, "WORKBENCH_DIR", tmp_path / "workbench")
+    monkeypatch.setattr(autonomous_loop, "PLAN_PATH", plan_path)
+    monkeypatch.setattr(autonomous_loop, "SWITCHES_PATH", tmp_path / "switches.json")
+    autonomous_loop.SWITCHES_PATH.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        autonomous_loop,
+        "_call_planner_llm",
+        lambda _prompt: (
+            "PLAN:\n- [x] Do one thing\n"
+            "REASON:\n(file-exists \"self/active_plan.md\")\n"
+            "ACTION:\nDO: test action\n"
+        ),
+    )
+    actions = []
+    result = autonomous_loop.run_one_cycle(
+        3,
+        tmp_path,
+        lambda task: actions.append(task) or {"reply": "done"},
+        lambda topic: actions.append(topic) or {"reply": "done"},
+        advisory_fn=lambda atom: {
+            "status": "UNKNOWN",
+            "coverage": "out_of_coverage",
+            "message": "[reasoner] unknown: poza pokryciem snapshotu",
+        },
+        review_required=True,
+    )
+
+    assert result.get("pending_review") is not True
+    assert actions == ["test action"]
 
 
 def test_real_reasoner_advisory_is_observational_end_to_end(tmp_path, monkeypatch):

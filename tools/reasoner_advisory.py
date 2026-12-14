@@ -3,6 +3,21 @@
 from __future__ import annotations
 
 from tools.reasoner_client import ReasonerClient
+from tools.reasoner_snapshot import ALLOWLIST
+
+
+def _unknown_coverage(atom: str) -> str:
+    """Classify an unknown file atom against the snapshot generator allowlist."""
+    source = atom.strip()
+    inner = source[1:-1].strip()
+    parts = inner.split(None, 1)
+    if len(parts) != 2 or parts[0] not in {"file-exists", "file-readable", "dir-exists"}:
+        return "unscoped"
+    argument = parts[1]
+    if len(argument) >= 2 and argument[0] == '"' and argument[-1] == '"':
+        path = argument[1:-1]
+        return "covered" if path in ALLOWLIST else "out_of_coverage"
+    return "unscoped"
 
 
 def validate_atom(text: str) -> tuple[bool, str]:
@@ -74,9 +89,17 @@ def run_advisory(atom: str, client: ReasonerClient | None = None) -> dict:
         }
     body = response.get("body", "")
     if ":conclusion unknown" in body:
+        coverage = _unknown_coverage(atom)
+        if coverage == "covered":
+            message = "[reasoner] brak dowodu w pokryciu snapshotu"
+        elif coverage == "out_of_coverage":
+            message = "[reasoner] unknown: poza pokryciem snapshotu"
+        else:
+            message = "[reasoner] brak rekomendacji: unknown"
         return {
             "status": "UNKNOWN",
-            "message": "[reasoner] brak rekomendacji: unknown",
+            "coverage": coverage,
+            "message": message,
         }
     return {
         "status": "OK",

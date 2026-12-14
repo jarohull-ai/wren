@@ -2372,6 +2372,15 @@ def _autonomy_sleep_seconds() -> tuple[int, str]:
     return max(30, int(os.environ.get("WREN_AUTO_INTERVAL", "180"))), "cloud"
 
 
+def _log_autonomous_worker_error(exc: Exception) -> None:
+    """Expose worker failures without killing the pause/resume supervisor."""
+    message = f"✗ Autonomous worker error: {type(exc).__name__}: {exc}"
+    try:
+        _emit({"ok": False, "cmd": "term_line", "line": message})
+    except Exception:
+        print(message, file=sys.stderr, flush=True)
+
+
 def _autonomous_worker() -> None:
     max_steps = max(1, int(os.environ.get("WREN_AUTO_MAX_STEPS", "40")))
     step = 0
@@ -2397,9 +2406,10 @@ def _autonomous_worker() -> None:
                 log_fn=lambda ln: _emit({"ok": True, "cmd": "term_line", "line": ln}),
                 advisory_fn=(
                     _run_reasoner_advisory
-                    if _reasoning_mode() == "ADVISORY"
+                    if _reasoning_mode() in {"ADVISORY", "REVIEW"}
                     else None
                 ),
+                review_required=_reasoning_mode() == "REVIEW",
             )
             badge = "✓" if res.get("ok") else "✗"
             wait_s, mode = _autonomy_sleep_seconds()
@@ -2409,7 +2419,8 @@ def _autonomous_worker() -> None:
                 time.sleep(1.0)
                 if not auto_loop.should_continue(step, max_steps):
                     break
-        except Exception:
+        except Exception as exc:
+            _log_autonomous_worker_error(exc)
             time.sleep(10.0)
 
 

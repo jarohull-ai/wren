@@ -26,4 +26,6 @@ def test_refresh_replaces_only_allowlisted_runtime_facts(tmp_path: Path):
     assert ':id "old"' not in content
     assert ':relation "file-exists"' in content
     assert ':relation "file-readable"' in content
+    assert '(rule :id "runtime-plan-ready-rule"' in content
+    assert '(fact :id "runtime-plan-ready"' not in content
     assert not snapshot.with_name("knowledge.snapshot.tmp").exists()

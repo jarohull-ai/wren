@@ -251,6 +251,21 @@ def test_autonomous_loop_safety_and_journal(tmp_path: Path):
     assert al.is_stub_shortcut("DO: Implement full EpisodicConsolidator class and run pytest") is False
 
 
+def test_autonomous_worker_errors_are_emitted(monkeypatch: pytest.MonkeyPatch):
+    from tools import qt_bridge as qb
+
+    emitted = []
+    monkeypatch.setattr(qb, "_emit", emitted.append)
+
+    qb._log_autonomous_worker_error(RuntimeError("test failure"))
+
+    assert emitted == [{
+        "ok": False,
+        "cmd": "term_line",
+        "line": "✗ Autonomous worker error: RuntimeError: test failure",
+    }]
+
+
 def test_deterministic_gate_catches_lies_and_stubs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from tools import autonomous_loop as al
 

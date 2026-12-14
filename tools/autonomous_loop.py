@@ -567,6 +567,14 @@ def append_journal(vault_dir: Path, step_num: int, goal: str, result: str, audit
     return jpath
 
 
+def _requires_human_review(advisory: dict) -> bool:
+    """Return whether the opt-in REVIEW mode must hold the proposed action."""
+    status = advisory.get("status")
+    return status == "ERROR" or (
+        status == "UNKNOWN" and advisory.get("coverage") == "covered"
+    )
+
+
 def _call_planner_llm(prompt: str) -> str:
     """Call active LLM directly (never gui_chat.chat_turn, which triggers rule doors)."""
     try:
@@ -597,6 +605,7 @@ def run_one_cycle(
     run_worker_fn=None,
     log_fn: Callable[[str], None] | None = None,
     advisory_fn=None,
+    review_required: bool = False,
 ) -> dict:
     def _log(msg: str) -> None:
         if log_fn:
@@ -642,7 +651,10 @@ def run_one_cycle(
         "6. LEARN: is ONLY for researching external technical/scientific topics online — NEVER use LEARN: to review local workbench/ files or git branches (use DO: for local engineering).\n"
         "Reply in this exact format:\n"
         "PLAN:\n<updated 3-5 line markdown checklist with [x] and [ ]>\n"
-        "REASON:\n<one valid atom for advisory reasoning, or NONE>\n"
+        "REASON:\n<exactly one valid S-expression atom for advisory reasoning>\n"
+        "REASON is mandatory: never use NONE or prose. Use exactly one atom from this closed vocabulary: "
+        "(file-exists \"path\"), (file-readable \"path\"), (dir-exists \"path\"), "
+        "or (plan-ready \"true\").\n"
         f"ACTION:\n<DO: <clear natural-language engineering task for Goose> OR LEARN: <external topic>{worker_opt}>\n"
     )
     reply = _call_planner_llm(prompt)
@@ -711,6 +723,26 @@ def run_one_cycle(
     if advisory_fn is not None and reason_atom:
         advisory = advisory_fn(reason_atom)
         _log(advisory.get("message", "[reasoner] brak rekomendacji"))
+        if review_required and _requires_human_review(advisory):
+            pending = (
+                f"PENDING_REVIEW: {advisory.get('message', 'brak rekomendacji')}\n"
+                "Akcja wstrzymana; wymaga decyzji człowieka."
+            )
+            append_journal(
+                vault_dir,
+                step_num,
+                action,
+                pending,
+                audit="PENDING_REVIEW",
+            )
+            _log("⏸ REVIEW_REQUIRED: akcja wstrzymana do decyzji człowieka")
+            return {
+                "ok": True,
+                "action": action,
+                "summary": pending,
+                "audit": "PENDING_REVIEW",
+                "pending_review": True,
+            }
 
     up = action.upper()
     is_do = False

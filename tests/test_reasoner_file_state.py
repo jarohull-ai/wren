@@ -22,5 +22,6 @@ def test_file_state_atoms_use_two_element_contract():
 
     assert client.query('(file-exists "self/active_plan.md")')["body"] == "true"
     assert client.query('(file-readable "self/active_plan.md")')["body"] == "true"
+    assert client.query('(plan-ready "true")')["body"] == "true"
     assert client.query('(file-exists "self/missing.md")')["body"] == "false"
     assert client.query('(plan-input "available")')["body"] == "true"
