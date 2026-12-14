@@ -190,6 +190,19 @@ def _read_switches() -> dict:
     return {"master": True, "tools": True}
 
 
+def _reasoning_mode() -> str:
+    try:
+        return str(_read_switches().get("reasoning_mode", "OFF")).upper()
+    except Exception:
+        return "OFF"
+
+
+def _run_reasoner_advisory(atom: str) -> dict:
+    from tools.reasoner_advisory import run_advisory
+
+    return run_advisory(atom)
+
+
 def _read_live_memories(limit: int = 50) -> list:
     try:
         if MEMORIES_PATH.exists():
@@ -2304,6 +2317,11 @@ def _autonomous_worker() -> None:
                 _handle_learn,
                 _handle_worker,
                 log_fn=lambda ln: _emit({"ok": True, "cmd": "term_line", "line": ln}),
+                advisory_fn=(
+                    _run_reasoner_advisory
+                    if _reasoning_mode() == "ADVISORY"
+                    else None
+                ),
             )
             badge = "✓" if res.get("ok") else "✗"
             wait_s, mode = _autonomy_sleep_seconds()

@@ -155,6 +155,8 @@ _DEFAULTS = {
     # claim it cannot do something it can.
     "proactive_think_speak": False, "alive_mode": False,
     "longrun_autonomous": False, "morning_briefing": False,
+    # Reasoner is observational only in ADVISORY; default OFF.
+    "reasoning_mode": "OFF",
     "skill_learning": False, "workbench": True,
     # --- teach-me mode (Bunny, Nov 13 ~16:56 CST): guided
     # lessons, default OFF — a lesson records what you do and

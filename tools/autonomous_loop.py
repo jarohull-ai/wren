@@ -596,6 +596,7 @@ def run_one_cycle(
     run_learn_fn,
     run_worker_fn=None,
     log_fn: Callable[[str], None] | None = None,
+    advisory_fn=None,
 ) -> dict:
     def _log(msg: str) -> None:
         if log_fn:
@@ -641,12 +642,14 @@ def run_one_cycle(
         "6. LEARN: is ONLY for researching external technical/scientific topics online — NEVER use LEARN: to review local workbench/ files or git branches (use DO: for local engineering).\n"
         "Reply in this exact format:\n"
         "PLAN:\n<updated 3-5 line markdown checklist with [x] and [ ]>\n"
+        "REASON:\n<one valid atom for advisory reasoning, or NONE>\n"
         f"ACTION:\n<DO: <clear natural-language engineering task for Goose> OR LEARN: <external topic>{worker_opt}>\n"
     )
     reply = _call_planner_llm(prompt)
-    m_plan = re.search(r"PLAN:\s*(.+?)(?:\nACTION:|\Z)", reply, re.S)
+    m_plan = re.search(r"PLAN:\s*(.+?)(?:\nREASON:|\nACTION:|\Z)", reply, re.S)
     m_act = re.search(r"ACTION:\s*(.+)", reply, re.S)
     proposed_plan = m_plan.group(1).strip() if m_plan else prev_plan
+    reason_atom = _extract_reason_atom(reply)
     action = m_act.group(1).strip().splitlines()[0].strip() if m_act else ""
 
     # Anti-repeat, anti-stub, anti-local-LEARN & rollover guard: nudge once if needed.
@@ -675,9 +678,10 @@ def run_one_cycle(
         reply2 = _call_planner_llm(prompt + "\nIMPORTANT: " + nudge_reason)
         if reply2:
             reply = reply2
-            m_plan = re.search(r"PLAN:\s*(.+?)(?:\nACTION:|\Z)", reply, re.S)
+            m_plan = re.search(r"PLAN:\s*(.+?)(?:\nREASON:|\nACTION:|\Z)", reply, re.S)
             m_act = re.search(r"ACTION:\s*(.+)", reply, re.S)
             proposed_plan = m_plan.group(1).strip() if m_plan else prev_plan
+            reason_atom = _extract_reason_atom(reply)
             action = m_act.group(1).strip().splitlines()[0].strip() if m_act else ""
 
     if not reply:
@@ -703,6 +707,10 @@ def run_one_cycle(
         _log(f"✗ Gate REJECT: {msg}")
         append_journal(vault_dir, step_num, action, msg, audit=f"REJECT ({msg})")
         return {"ok": False, "action": action, "summary": msg, "audit": f"REJECT ({msg})"}
+
+    if advisory_fn is not None and reason_atom:
+        advisory = advisory_fn(reason_atom)
+        _log(advisory.get("message", "[reasoner] brak rekomendacji"))
 
     up = action.upper()
     is_do = False
@@ -743,6 +751,14 @@ def run_one_cycle(
         write_plan(final_plan)
     append_journal(vault_dir, step_num, action, summary, audit=audit_note)
     return {"ok": True, "action": action, "summary": summary, "audit": audit_note}
+
+
+def _extract_reason_atom(reply: str) -> str:
+    match = re.search(r"REASON:\s*(.+?)(?:\nACTION:|\Z)", reply, re.S)
+    if not match:
+        return ""
+    value = match.group(1).strip().splitlines()[0].strip()
+    return "" if value.upper() == "NONE" else value
 
 
 def should_continue(step_num: int, max_steps: int) -> bool:
