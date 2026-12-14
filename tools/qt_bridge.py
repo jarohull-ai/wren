@@ -224,6 +224,33 @@ def _handle_reason_once(atom: str) -> dict:
     }
 
 
+def _handle_reason_prove(atom: str) -> dict:
+    """Return one proof trace with an explicit UNKNOWN state when absent."""
+    from tools.reasoner_advisory import validate_atom
+    from tools.reasoner_client import ReasonerClient
+
+    atom = (atom or "").strip()
+    valid, error = validate_atom(atom)
+    if not valid:
+        payload = {"status": "ERROR", "error": f"nieprawidłowy atom: {error}"}
+    else:
+        response = ReasonerClient().prove(atom)
+        if response.get("status") != "OK":
+            payload = response
+        elif ":conclusion unknown" in response.get("body", ""):
+            payload = {**response, "status": "UNKNOWN", "ok": True}
+        else:
+            payload = response
+    return {
+        "ok": payload.get("status") in {"OK", "UNKNOWN"},
+        "cmd": "chat",
+        "reply": json.dumps(payload, ensure_ascii=False, sort_keys=True),
+        "model": "reasoner",
+        "rule_only": True,
+        "latency_ms": 0.0,
+    }
+
+
 def _handle_reason_refresh() -> dict:
     from tools.reasoner_snapshot import refresh_snapshot
 
@@ -2023,6 +2050,10 @@ def _handle_chat(text: str) -> dict:
         return res
     if stripped.lower().startswith("/reason ") or stripped.lower() == "/reason":
         res = _handle_reason_once(stripped[7:].strip())
+        _append_chat_history(stripped, res.get("reply") or "")
+        return res
+    if stripped.lower().startswith("/prove ") or stripped.lower() == "/prove":
+        res = _handle_reason_prove(stripped[6:].strip())
         _append_chat_history(stripped, res.get("reply") or "")
         return res
     if stripped.lower() == "/reason-refresh":
