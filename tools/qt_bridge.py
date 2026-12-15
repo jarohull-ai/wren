@@ -1021,7 +1021,7 @@ def _terminal_agent_name() -> str:
 def _hermes_timeout_seconds() -> int:
     """Bound one agent attempt so a stalled model cannot block Wren forever."""
     try:
-        return max(30, int(os.environ.get("WREN_HERMES_TIMEOUT", "180")))
+        return max(30, int(os.environ.get("WREN_HERMES_TIMEOUT", "60")))
     except ValueError:
         return 180
 
@@ -2444,7 +2444,8 @@ def _autonomous_worker() -> None:
         time.sleep(2.0)
         try:
             from tools import autonomous_loop as auto_loop
-            if not _read_switches().get("autonomous_loop", False):
+            switches = _read_switches()
+            if not switches.get("autonomous_loop", False):
                 step = 0
                 continue
             if not auto_loop.should_continue(step, max_steps):
@@ -2466,7 +2467,10 @@ def _autonomous_worker() -> None:
                     else None
                 ),
                 review_required=_reasoning_mode() == "REVIEW",
+                plan_only=str(switches.get("autonomy_mode", "EXECUTE")).upper() == "PLAN_ONLY",
             )
+            if res.get("plan_only"):
+                _emit({"ok": True, "cmd": "term_line", "line": res.get("summary", "")})
             badge = "✓" if res.get("ok") else "✗"
             wait_s, mode = _autonomy_sleep_seconds()
             _emit({"ok": True, "cmd": "term_line", "line": f"{badge} Step {step} ({res.get('action', '')[:90]}): {res.get('audit', '')[:160]} [next in {wait_s}s · {mode}]"})
