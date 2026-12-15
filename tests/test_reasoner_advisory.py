@@ -226,6 +226,120 @@ def test_review_mode_allows_out_of_coverage_warning(tmp_path, monkeypatch):
     assert actions == ["test action"]
 
 
+def test_plan_only_records_thought_without_running_action(tmp_path, monkeypatch):
+    plan_path = tmp_path / "active_plan.md"
+    plan_path.write_text("- [ ] Think\n", encoding="utf-8")
+    monkeypatch.setattr(autonomous_loop, "BASE", tmp_path)
+    monkeypatch.setattr(autonomous_loop, "WORKBENCH_DIR", tmp_path / "workbench")
+    monkeypatch.setattr(autonomous_loop, "PLAN_PATH", plan_path)
+    monkeypatch.setattr(autonomous_loop, "SWITCHES_PATH", tmp_path / "switches.json")
+    autonomous_loop.SWITCHES_PATH.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        autonomous_loop,
+        "_call_planner_llm",
+        lambda _prompt: (
+            "PLAN:\n- [ ] Think\n"
+            "REASON:\n(plan-ready \"true\")\n"
+            "ACTION:\nDO: change files\n"
+        ),
+    )
+    actions = []
+    result = autonomous_loop.run_one_cycle(
+        4,
+        tmp_path,
+        lambda task: actions.append(task) or {"reply": "must not run"},
+        lambda topic: actions.append(topic) or {"reply": "must not run"},
+        advisory_fn=lambda atom: {
+            "status": "OK",
+            "msg_id": "msg-test-ok",
+            "message": "[reasoner] rekomendacja informacyjna: (proof :used-facts (\"f-1\") :used-rules (\"r-1\"))",
+        },
+        plan_only=True,
+    )
+
+    assert result["plan_only"] is True
+    assert result["audit"] == "PLAN_ONLY"
+    assert actions == []
+    assert "ACTION:\nDO: change files" in result["summary"]
+    journal = (tmp_path / "Wren-Knowledge" / "Autonomy-Journal.md").read_text()
+    assert "[reasoner] MSG_ID=msg-test-ok STATUS=OK ATOM=(plan-ready \"true\")" in journal
+    assert "PROOF: (proof :used-facts (\"f-1\") :used-rules (\"r-1\"))" in journal
+
+
+def test_plan_only_journals_compact_unknown_advisory(tmp_path, monkeypatch):
+    plan_path = tmp_path / "active_plan.md"
+    plan_path.write_text("- [ ] Think\n", encoding="utf-8")
+    monkeypatch.setattr(autonomous_loop, "BASE", tmp_path)
+    monkeypatch.setattr(autonomous_loop, "WORKBENCH_DIR", tmp_path / "workbench")
+    monkeypatch.setattr(autonomous_loop, "PLAN_PATH", plan_path)
+    monkeypatch.setattr(autonomous_loop, "SWITCHES_PATH", tmp_path / "switches.json")
+    autonomous_loop.SWITCHES_PATH.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        autonomous_loop,
+        "_call_planner_llm",
+        lambda _prompt: (
+            "PLAN:\n- [ ] Think\n"
+            "REASON:\n(file-exists \"synthetic.txt\")\n"
+            "ACTION:\nDO: inspect one file\n"
+        ),
+    )
+
+    result = autonomous_loop.run_one_cycle(
+        5,
+        tmp_path,
+        lambda _task: {"reply": "must not run"},
+        lambda _topic: {"reply": "must not run"},
+        advisory_fn=lambda _atom: {
+            "status": "UNKNOWN",
+            "coverage": "out_of_coverage",
+            "msg_id": "msg-test-unknown",
+            "message": "[reasoner] unknown: poza pokryciem snapshotu",
+        },
+        plan_only=True,
+    )
+
+    assert result["plan_only"] is True
+    journal = (tmp_path / "Wren-Knowledge" / "Autonomy-Journal.md").read_text()
+    assert "[reasoner] MSG_ID=msg-test-unknown STATUS=UNKNOWN COVERAGE=out_of_coverage ATOM=(file-exists \"synthetic.txt\")" in journal
+
+
+def test_review_journals_compact_error_advisory(tmp_path, monkeypatch):
+    plan_path = tmp_path / "active_plan.md"
+    plan_path.write_text("- [ ] Think\n", encoding="utf-8")
+    monkeypatch.setattr(autonomous_loop, "BASE", tmp_path)
+    monkeypatch.setattr(autonomous_loop, "WORKBENCH_DIR", tmp_path / "workbench")
+    monkeypatch.setattr(autonomous_loop, "PLAN_PATH", plan_path)
+    monkeypatch.setattr(autonomous_loop, "SWITCHES_PATH", tmp_path / "switches.json")
+    autonomous_loop.SWITCHES_PATH.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        autonomous_loop,
+        "_call_planner_llm",
+        lambda _prompt: (
+            "PLAN:\n- [ ] Think\n"
+            "REASON:\n(plan-ready \"true\")\n"
+            "ACTION:\nDO: inspect one file\n"
+        ),
+    )
+
+    result = autonomous_loop.run_one_cycle(
+        6,
+        tmp_path,
+        lambda _task: {"reply": "must not run"},
+        lambda _topic: {"reply": "must not run"},
+        advisory_fn=lambda _atom: {
+            "status": "ERROR",
+            "msg_id": "msg-test-error",
+            "message": "[reasoner] brak rekomendacji: reasoner timeout",
+        },
+        review_required=True,
+    )
+
+    assert result["audit"] == "PENDING_REVIEW"
+    journal = (tmp_path / "Wren-Knowledge" / "Autonomy-Journal.md").read_text()
+    assert "[reasoner] MSG_ID=msg-test-error STATUS=ERROR ATOM=(plan-ready \"true\")" in journal
+    assert "DETAIL=[reasoner] brak rekomendacji: reasoner timeout" in journal
+
+
 def test_real_reasoner_advisory_is_observational_end_to_end(tmp_path, monkeypatch):
     plugin = _plugin_path()
     if not plugin.is_file():

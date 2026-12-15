@@ -616,6 +616,25 @@ def _requires_human_review(advisory: dict) -> bool:
     )
 
 
+def _format_reasoner_journal(advisory: dict, atom: str) -> str:
+    """Format advisory evidence for the durable autonomy journal."""
+    status = advisory.get("status", "ERROR")
+    msg_id = advisory.get("msg_id", "unknown")
+    if status == "OK":
+        message = advisory.get("message", "")
+        prefix = "[reasoner] rekomendacja informacyjna:"
+        proof = message[len(prefix):].strip() if message.startswith(prefix) else message
+        return (
+            f"[reasoner] MSG_ID={msg_id} STATUS=OK ATOM={atom}\n"
+            f"PROOF: {proof}"
+        )
+    if status == "UNKNOWN":
+        coverage = advisory.get("coverage", "unscoped")
+        return f"[reasoner] MSG_ID={msg_id} STATUS=UNKNOWN COVERAGE={coverage} ATOM={atom}"
+    detail = advisory.get("message", "[reasoner] brak rekomendacji")
+    return f"[reasoner] MSG_ID={msg_id} STATUS=ERROR ATOM={atom} DETAIL={detail}"
+
+
 def _call_planner_llm(prompt: str) -> str:
     """Call active LLM directly (never gui_chat.chat_turn, which triggers rule doors)."""
     try:
@@ -777,13 +796,15 @@ def run_one_cycle(
                 "plan_only": True,
             }
 
+    advisory_journal = ""
     if advisory_fn is not None and reason_atom:
         advisory = advisory_fn(reason_atom)
         _log(advisory.get("message", "[reasoner] brak rekomendacji"))
+        advisory_journal = _format_reasoner_journal(advisory, reason_atom)
         if review_required and _requires_human_review(advisory):
             pending = (
-                f"PENDING_REVIEW: {advisory.get('message', 'brak rekomendacji')}\n"
-                "Akcja wstrzymana; wymaga decyzji człowieka."
+                f"{advisory_journal}\n"
+                "PENDING_REVIEW: akcja wstrzymana; wymaga decyzji człowieka.\n"
             )
             append_journal(
                 vault_dir,
@@ -802,7 +823,7 @@ def run_one_cycle(
             }
 
     if plan_only:
-        summary = f"PLAN_ONLY\n{reply[:2000]}"
+        summary = f"PLAN_ONLY\n{advisory_journal}\n{reply[:2000]}" if advisory_journal else f"PLAN_ONLY\n{reply[:2000]}"
         append_journal(vault_dir, step_num, action, summary, audit="PLAN_ONLY")
         _log("💭 PLAN_ONLY: propozycja zapisana; Goose nie został uruchomiony")
         return {
@@ -830,6 +851,8 @@ def run_one_cycle(
         out = run_do_fn(action)
 
     summary = (out.get("reply") or "")[:1000]
+    if advisory_journal:
+        summary = f"{advisory_journal}\n{summary}"
 
     # Verification is deterministic and token-free.  Models may propose or
     # execute work, but never decide PASS/REJECT or mutate checklist state.

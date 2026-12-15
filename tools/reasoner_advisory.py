@@ -83,10 +83,13 @@ def run_advisory(atom: str, client: ReasonerClient | None = None) -> dict:
     response = (client or ReasonerClient()).prove(atom)
     if response.get("status") != "OK":
         detail = response.get("error") or response.get("body") or "błąd techniczny"
-        return {
+        result = {
             "status": "ERROR",
             "message": f"[reasoner] brak rekomendacji: {detail}",
         }
+        if response.get("msg_id"):
+            result["msg_id"] = response["msg_id"]
+        return result
     body = response.get("body", "")
     if ":conclusion unknown" in body:
         coverage = _unknown_coverage(atom)
@@ -96,12 +99,18 @@ def run_advisory(atom: str, client: ReasonerClient | None = None) -> dict:
             message = "[reasoner] unknown: poza pokryciem snapshotu"
         else:
             message = "[reasoner] brak rekomendacji: unknown"
-        return {
+        result = {
             "status": "UNKNOWN",
             "coverage": coverage,
             "message": message,
         }
-    return {
+        if response.get("msg_id"):
+            result["msg_id"] = response["msg_id"]
+        return result
+    result = {
         "status": "OK",
         "message": f"[reasoner] rekomendacja informacyjna: {body}",
     }
+    if response.get("msg_id"):
+        result["msg_id"] = response["msg_id"]
+    return result
