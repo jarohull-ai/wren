@@ -32,3 +32,12 @@ def test_plan_only_allows_one_target_with_one_verification():
     )
     assert ok
     assert reason == "ok"
+
+
+def test_plan_only_allows_test_target_with_module_mention():
+    ok, reason = validate_plan_only_action(
+        "DO: uruchomić testy w workbench/wren_evo/tests/test_safe_patcher.py "
+        "w celu weryfikacji modułu safe_patcher.py"
+    )
+    assert ok
+    assert reason == "ok"

@@ -76,6 +76,11 @@ _PLAN_ONLY_FORBIDDEN = (
 _PLAN_PATH_RE = re.compile(
     r"(?:workbench/)?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.(?:py|md|json|txt|toml|yaml|yml)"
 )
+_PLAN_MUTATION_VERB_RE = re.compile(
+    r"\b(?:implement|add|update|prepare|modify|write|patch|edit|"
+    r"wdrożyć|dodać|zaktualizować|przygotować|edytować|zapisać|zmodyfikować)\b",
+    re.IGNORECASE,
+)
 
 
 def validate_plan_only_action(action: str) -> tuple[bool, str]:
@@ -97,9 +102,9 @@ def validate_plan_only_action(action: str) -> tuple[bool, str]:
         flags=re.IGNORECASE,
     )[0]
     targets = list(dict.fromkeys(_PLAN_PATH_RE.findall(primary)))
-    if len(targets) > 1:
+    if len(targets) > 1 and _PLAN_MUTATION_VERB_RE.search(primary):
         return False, "multiple target files"
-    if len(re.findall(r"\b(?:implement|add|update|prepare|modify|wdrożyć|dodać|zaktualizować|przygotować|edytować)\b", primary, re.IGNORECASE)) > 1:
+    if len(_PLAN_MUTATION_VERB_RE.findall(primary)) > 1:
         return False, "multiple primary goals"
     return True, "ok"
 
