@@ -68,6 +68,42 @@ def is_safe_task(text: str) -> tuple[bool, str]:
     return True, "ok"
 
 
+_PLAN_ONLY_FORBIDDEN = (
+    r"\b(?:delete|remove|cleanup|clean\s+up|reset|usuń|usunąć|usuwać|sprzątnij|czyszczenie)\b",
+    r"\bgit\s+(?:commit|push)\b",
+    r"\b(?:commitować|commitowanie|wypchnąć|wypchniecie)\b",
+)
+_PLAN_PATH_RE = re.compile(
+    r"(?:workbench/)?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.(?:py|md|json|txt|toml|yaml|yml)"
+)
+
+
+def validate_plan_only_action(action: str) -> tuple[bool, str]:
+    """Validate a proposed action before recording it in PLAN_ONLY mode."""
+    body = (action or "").strip()
+    if body.lower().startswith("do:"):
+        body = body[3:].strip()
+    low = body.lower()
+    for pattern in _PLAN_ONLY_FORBIDDEN:
+        if re.search(pattern, low):
+            return False, "forbidden operation"
+
+    # The verification tail may mention a test file; scope is measured on the
+    # primary clause before the requested verification command.
+    primary = re.split(
+        r"\b(?:następnie|a następnie|then|and then|oraz uruchomić|and run)\b",
+        body,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    targets = list(dict.fromkeys(_PLAN_PATH_RE.findall(primary)))
+    if len(targets) > 1:
+        return False, "multiple target files"
+    if len(re.findall(r"\b(?:implement|add|update|prepare|modify|wdrożyć|dodać|zaktualizować|przygotować|edytować)\b", primary, re.IGNORECASE)) > 1:
+        return False, "multiple primary goals"
+    return True, "ok"
+
+
 def read_plan() -> str:
     try:
         if PLAN_PATH.exists():
@@ -606,6 +642,7 @@ def run_one_cycle(
     log_fn: Callable[[str], None] | None = None,
     advisory_fn=None,
     review_required: bool = False,
+    plan_only: bool = False,
 ) -> dict:
     def _log(msg: str) -> None:
         if log_fn:
@@ -721,6 +758,20 @@ def run_one_cycle(
         append_journal(vault_dir, step_num, action, msg, audit=f"REJECT ({msg})")
         return {"ok": False, "action": action, "summary": msg, "audit": f"REJECT ({msg})"}
 
+    if plan_only:
+        gate_ok, gate_reason = validate_plan_only_action(action)
+        if not gate_ok:
+            msg = f"PLAN_ONLY_REJECT: {gate_reason}"
+            _log(f"✗ {msg}")
+            append_journal(vault_dir, step_num, action, msg, audit=msg)
+            return {
+                "ok": False,
+                "action": action,
+                "summary": msg,
+                "audit": msg,
+                "plan_only": True,
+            }
+
     if advisory_fn is not None and reason_atom:
         advisory = advisory_fn(reason_atom)
         _log(advisory.get("message", "[reasoner] brak rekomendacji"))
@@ -744,6 +795,18 @@ def run_one_cycle(
                 "audit": "PENDING_REVIEW",
                 "pending_review": True,
             }
+
+    if plan_only:
+        summary = f"PLAN_ONLY\n{reply[:2000]}"
+        append_journal(vault_dir, step_num, action, summary, audit="PLAN_ONLY")
+        _log("💭 PLAN_ONLY: propozycja zapisana; Goose nie został uruchomiony")
+        return {
+            "ok": True,
+            "action": action,
+            "summary": summary,
+            "audit": "PLAN_ONLY",
+            "plan_only": True,
+        }
 
     up = action.upper()
     is_do = False
