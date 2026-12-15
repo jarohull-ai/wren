@@ -22,6 +22,7 @@ def isolated_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     mem = tmp_path / "memories.json"
     hb = tmp_path / "system_heartbeat.json"
     hist = tmp_path / "qt_chat_history.json"
+    diagnostics = tmp_path / "chat_diagnostics.jsonl"
     tasks_md = tmp_path / "tasks.md"
     voices = tmp_path / "voices"
     voices.mkdir()
@@ -29,9 +30,10 @@ def isolated_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(qb, "MEMORIES_PATH", mem)
     monkeypatch.setattr(qb, "HEARTBEAT_PATH", hb)
     monkeypatch.setattr(qb, "CHAT_HISTORY_PATH", hist)
+    monkeypatch.setattr(qb, "CHAT_DIAGNOSTICS_PATH", diagnostics)
     monkeypatch.setattr(qb, "TASKS_PATH", tasks_md)
     monkeypatch.setattr(qb, "VOICES_DIR", voices)
-    return {"switches": sw, "memories": mem, "heartbeat": hb, "history": hist, "tasks": tasks_md, "voices": voices}
+    return {"switches": sw, "memories": mem, "heartbeat": hb, "history": hist, "diagnostics": diagnostics, "tasks": tasks_md, "voices": voices}
 
 
 def test_set_model_persists_and_restores(isolated_paths, monkeypatch: pytest.MonkeyPatch):
@@ -117,6 +119,76 @@ def test_prove_is_manual_and_exposes_unknown(isolated_paths, monkeypatch):
     assert response["ok"] is True
     assert response["model"] == "reasoner"
     assert '"status": "UNKNOWN"' in response["reply"]
+
+
+def test_chat_exposes_generation_error(isolated_paths, monkeypatch):
+    from gui import chat as gui_chat
+
+    monkeypatch.setattr(qb.ollama, "ping", lambda timeout=2: {"ok": False})
+    monkeypatch.setattr(
+        gui_chat,
+        "chat_turn",
+        lambda text: {
+            "ok": False,
+            "reply": "The brain could not answer that — something went wrong on my side.",
+            "model": "api:gemini:test",
+            "rule_only": True,
+            "error": "gemini API HTTP 429: quota exhausted",
+        },
+    )
+
+    response = qb._handle_chat("test model error")
+
+    assert response["ok"] is False
+    assert response["error"] == "gemini API HTTP 429: quota exhausted"
+    assert "quota exhausted" in response["reply"]
+
+
+def test_chat_logs_error_and_prompt_size(isolated_paths):
+    qb._append_chat_diagnostic(
+        user_chars=12,
+        prompt_chars=4096,
+        model="api:gemini:test",
+        ok=False,
+        error="timeout",
+    )
+
+    row = json.loads(isolated_paths["diagnostics"].read_text(encoding="utf-8"))
+
+    assert row["user_chars"] == 12
+    assert row["prompt_chars"] == 4096
+    assert row["error"] == "timeout"
+    assert "prompt" not in row
+
+
+def test_unsolicited_plan_action_is_blocked():
+    reply, blocked = qb._guard_unsolicited_controls(
+        "PLAN:\n- inspect file\nACTION:\nDO: modify it",
+        "Jaki jest status systemu?",
+    )
+
+    assert blocked is True
+    assert "nic nie wykonano" in reply
+
+
+def test_requested_plan_action_is_preserved():
+    reply, blocked = qb._guard_unsolicited_controls(
+        "PLAN:\n- inspect file",
+        "Przygotuj plan testów.",
+    )
+
+    assert blocked is False
+    assert reply.startswith("PLAN:")
+
+
+def test_control_word_mention_does_not_unlock_control_block():
+    reply, blocked = qb._guard_unsolicited_controls(
+        "PLAN:\n- inspect file\nACTION:\nDO: modify it",
+        "Do not propose an action or a plan.",
+    )
+
+    assert blocked is True
+    assert "nic nie wykonano" in reply
 
 
 def test_chat_history_roundtrip_and_clear(isolated_paths):

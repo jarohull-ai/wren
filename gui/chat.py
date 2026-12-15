@@ -1514,6 +1514,8 @@ def chat_turn(text, paths=None, owner_rec=None, attachments=None,
     reply_legs = None
     rule_only = False
     stopped = False
+    generation_error = None
+    prompt_chars = 0
     noted = []
     model_name = r.get("model")
     # Do-channel observation (V36): something the do-channel
@@ -1633,6 +1635,7 @@ def chat_turn(text, paths=None, owner_rec=None, attachments=None,
             # (the merged text comes back whole). The old
             # max_tokens=200 cap cut long answers off at ~150
             # words before the reserve was ever reached.
+            prompt_chars = len(prompt)
             g = brain.generate("chat", prompt, allow_request_split=True)
         except Exception as e:
             g = {"ok": False,
@@ -1828,6 +1831,7 @@ def chat_turn(text, paths=None, owner_rec=None, attachments=None,
         else:
             # Plain human wording (V40.7): no model name, no
             # error code, no raw error text.
+            generation_error = str(g.get("error") or "generation failed")
             reply_text = ("The brain could not answer that — "
                           "something went wrong on my side. Your "
                           "words are already saved in memory, "
@@ -1986,6 +1990,7 @@ def chat_turn(text, paths=None, owner_rec=None, attachments=None,
                 context=text, source="asked", outcome="ok")
         except Exception:
             pass
-    return {"ok": True, "reply": reply_text, "rule_only": rule_only,
+    return {"ok": generation_error is None, "reply": reply_text, "rule_only": rule_only,
             "model": model_name, "curiosity": cur, "correction": False,
-            "stopped": stopped, "noted": noted, "error": None}
+            "stopped": stopped, "noted": noted, "error": generation_error,
+            "prompt_chars": prompt_chars}

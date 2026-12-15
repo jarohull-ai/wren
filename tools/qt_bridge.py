@@ -31,6 +31,7 @@ SWITCHES_PATH = BASE / "self" / "switches.json"
 MEMORIES_PATH = BASE / "self" / "memories.json"
 HEARTBEAT_PATH = BASE / "self" / "system_heartbeat.json"
 CHAT_HISTORY_PATH = BASE / "self" / "qt_chat_history.json"
+CHAT_DIAGNOSTICS_PATH = BASE / "self" / "chat_diagnostics.jsonl"
 SCHEDULE_PATH = BASE / "self" / "schedule.json"
 TASKS_PATH = BASE / "self" / "tasks.md"
 VOICES_DIR = BASE / "voices"
@@ -137,6 +138,7 @@ TTS_CATALOG = [
 ]
 
 DEFAULT_VOICE = "pl-PL-ZofiaNeural"
+MAX_CHAT_EXTRA_CONTEXT_CHARS = 6000
 _SPEAK_LOCK = threading.Lock()
 _SPEAK_PROCS: list[subprocess.Popen] = []
 _SPEAK_GEN = 0
@@ -821,6 +823,45 @@ def _append_chat_history(user_text: str, reply_text: str, limit: int = 100) -> N
         CHAT_HISTORY_PATH.write_text(json.dumps(hist, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     except Exception:
         pass
+
+
+def _append_chat_diagnostic(*, user_chars: int, prompt_chars: int,
+                            model: str, ok: bool, error: str | None,
+                            control_blocked: bool = False) -> None:
+    record = {
+        "ts": time.time(),
+        "user_chars": int(user_chars),
+        "prompt_chars": int(prompt_chars),
+        "model": model or None,
+        "ok": bool(ok),
+        "error": error or None,
+        "control_blocked": bool(control_blocked),
+    }
+    try:
+        CHAT_DIAGNOSTICS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with CHAT_DIAGNOSTICS_PATH.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _guard_unsolicited_controls(reply: str, user_text: str) -> tuple[str, bool]:
+    """Drop model control blocks unless the user explicitly requested one."""
+    import re
+
+    if not re.search(
+        r"(?im)^\s*(?:PLAN|ACTION)\s*:|\[\[(?:PLAN|DO):",
+        reply or "",
+    ):
+        return reply, False
+    requested = re.search(
+        r"(?i)\b(?:przygotuj|stwórz|zrób|utwórz|wykonaj|prepare|create|write|show)\b"
+        r".*\b(?:plan|planu|akcj|action|task|zadani)\b",
+        user_text or "",
+    )
+    if requested:
+        return reply, False
+    return "Zablokowano niezamówiony blok PLAN/ACTION; nic nie wykonano.", True
 
 
 def _handle_get_history() -> dict:
@@ -2085,18 +2126,23 @@ def _handle_chat(text: str) -> dict:
         return res
     from gui import chat as gui_chat
     from tools import runner as _runner
+    _init_saved_model()
     t0 = time.monotonic()
     ctx = _heartbeat_context_line().strip()
     rag = _vault_rag_context(text).strip()
     wmem = _working_memory_context().strip()
     orig_sys = _runner.SYSTEM_PROMPT
     already_spoke = False
+    control_blocked = False
     try:
         extra = "\n".join(x for x in (ctx, rag, wmem) if x)
+        if len(extra) > MAX_CHAT_EXTRA_CONTEXT_CHARS:
+            extra = extra[:MAX_CHAT_EXTRA_CONTEXT_CHARS] + "\n[context truncated]"
         if extra:
             _runner.SYSTEM_PROMPT = orig_sys + "\n" + extra
         res = gui_chat.chat_turn(text)
         reply = res.get("reply") or ""
+        reply, control_blocked = _guard_unsolicited_controls(reply, stripped)
         if "the brain could not answer that" in reply.lower():
             # Automatic fallback to compact local Ollama when cloud hits 429 or context overflows
             try:
@@ -2184,6 +2230,14 @@ def _handle_chat(text: str) -> dict:
         _runner.SYSTEM_PROMPT = orig_sys
     dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
     _append_chat_history(stripped, reply)
+    error = str(res.get("error") or "").strip()
+    prompt_chars = int(res.get("prompt_chars") or 0)
+    _append_chat_diagnostic(
+        user_chars=len(stripped), prompt_chars=prompt_chars,
+        model=res.get("model") or "", ok=bool(res.get("ok")),
+        error=error, control_blocked=control_blocked)
+    if error and not res.get("ok"):
+        reply = (reply + f"\n[diagnostyka: {error[:240]}]").strip()
     if reply and not already_spoke and _read_switches().get("voice", False):
         _speak_async(reply)
     return {
@@ -2193,6 +2247,8 @@ def _handle_chat(text: str) -> dict:
         "model": res.get("model") or "",
         "rule_only": bool(res.get("rule_only")),
         "latency_ms": dt_ms,
+        "error": error or None,
+        "control_blocked": control_blocked,
     }
 
 
